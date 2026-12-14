@@ -11,7 +11,15 @@ GaokaoWeb相似度计算口径.md
 .agently-auth/
 
 # Streamlit 本地密钥
-.streamlit/secrets.toml
+.streamlit/*
+!.streamlit/config.toml
+*.pem
+*.key
+*.pfx
+*.p12
+node_modules/
+playwright-report/
+test-results/
 
 # TikZ 绘图的临时图片和 PDF 缓存 (会占用大量空间，不需要上传)
 .tikz_cache/
@@ -118,6 +126,7 @@ old_app.py
 
 MathCyclus_demo.html
 cloze_exports/
+/组卷输出/
 AutoTikz.md
 exports/*
 !exports/.gitkeep
@@ -128,7 +137,6 @@ assets/question_assets/
 # 试卷组卷目录：只允许模板进入源码包/版本库，导出成品留在本地
 Test Paper Group/*
 !Test Paper Group/主题模板/
-!Test Paper Group/主题模板/**
 Test Paper Group/导出文件/
 Test Paper Group/主题模板/**/*.pdf
 Test Paper Group/主题模板/**/*.log

@@ -5,22 +5,29 @@ Migrations are intentionally explicit and conservative:
 - inspection is read-only;
 - apply requires the caller to opt in;
 - a SQLite backup is created before the first write by default;
-- migration SQL files must be named ``0001_name.sql``.
+- migration SQL files must be named ``0001_name.sql`` and leave transaction control to the runner.
 """
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import shutil
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from services.database_service import BASE_DIR, DEFAULT_DATABASE_PATH, configure_connection, resolve_database_path
+from services.database_service import (
+    BASE_DIR,
+    DEFAULT_DATABASE_PATH,
+    configure_connection,
+    readonly_database_connection,
+    resolve_database_path,
+)
+from services.file_service import sha256_file as file_sha256
 
 
 PROJECT_ROOT = Path(BASE_DIR)
@@ -56,12 +63,21 @@ def ensure_inside_project(path: Path) -> None:
         raise ValueError(f"路径不在项目目录内：{path}") from exc
 
 
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as file_obj:
-        for chunk in iter(lambda: file_obj.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+# Migration 0011 shipped as LF in Git and as CRLF in a Windows installation.
+# Accept only these exact bytes. Keep the applied checksum and raw-file checks intact.
+_HIERARCHY_CHECKSUMS = frozenset({
+    "6837fece48f9c19bd4b293ccd3c71d3c00f914069e404499c90cab71589df775",
+    "52ff907181ad19d542002f683d4f330cdb8051288b0555fddef867d673954383",
+})
+
+
+def _matches_applied_checksum(migration: MigrationFile, recorded: str) -> bool:
+    return recorded == migration.checksum or (
+        migration.filename == "0011_import_batch_hierarchy.sql"
+        and migration.version == 11
+        and recorded in _HIERARCHY_CHECKSUMS
+        and migration.checksum in _HIERARCHY_CHECKSUMS
+    )
 
 
 def list_migration_files(migrations_dir: str | os.PathLike[str] | None = None) -> list[MigrationFile]:
@@ -145,13 +161,10 @@ def migration_status(
             "applied": [],
         }
 
-    conn = sqlite3.connect(database)
-    conn.row_factory = sqlite3.Row
-    try:
+    with readonly_database_connection(database) as conn:
+        conn.execute("BEGIN")
         app_meta = read_app_meta(conn)
         applied = read_applied_migrations(conn)
-    finally:
-        conn.close()
 
     checksum_mismatches = []
     pending = []
@@ -160,7 +173,7 @@ def migration_status(
         if not applied_item:
             pending.append(migration)
             continue
-        if applied_item.get("checksum") and applied_item["checksum"] != migration.checksum:
+        if applied_item.get("checksum") and not _matches_applied_checksum(migration, applied_item["checksum"]):
             checksum_mismatches.append(
                 {
                     "version": migration.version,
@@ -261,8 +274,21 @@ def backup_database(database: Path, stamp: str, backup_dir: str | os.PathLike[st
 
 
 def apply_one_migration(conn: sqlite3.Connection, migration: MigrationFile) -> None:
-    sql = migration.path.read_text(encoding="utf-8")
-    conn.executescript(sql)
+    contents = migration.path.read_bytes()
+    if sha256(contents).hexdigest() != migration.checksum:
+        raise RuntimeError(f"迁移文件在执行前发生了变化：{migration.filename}")
+    sql = contents.decode("utf-8")
+    # executescript commits an existing transaction before running its SQL.
+    # complete_statement keeps semicolons inside triggers and strings intact.
+    start = 0
+    for delimiter in re.finditer(";", sql):
+        end = delimiter.end()
+        statement = sql[start:end]
+        if sqlite3.complete_statement(statement):
+            conn.execute(statement)
+            start = end
+    if sql[start:].strip():
+        conn.execute(sql[start:])
     ensure_meta_tables(conn)
     conn.execute(
         """
@@ -303,7 +329,6 @@ def apply_pending_migrations(
     # project-boundary guard enabled.
     if not allow_external_database:
         ensure_inside_project(database)
-    migrations = list_migration_files(migrations_dir)
     before = migration_status(database, migrations_dir)
     if before["status"] == "missing_database":
         return {
@@ -332,11 +357,13 @@ def apply_pending_migrations(
         }
 
     pending_versions = {int(item["version"]) for item in before["pending"]}
-    pending = [migration for migration in migrations if migration.version in pending_versions]
-    if not apply:
+    # An up-to-date database already has both migration tables. Avoid opening a
+    # write connection just to run CREATE TABLE IF NOT EXISTS on every UI rerun.
+    initialized = bool(before["applied"] and before["app_meta"])
+    if not apply or (not pending_versions and initialized):
         return {
-            "status": "pending" if pending else "ok",
-            "dry_run": True,
+            "status": "pending" if pending_versions else "ok",
+            "dry_run": not apply,
             "database": relative_to_root(database),
             "before": before,
             "after": before,
@@ -346,19 +373,30 @@ def apply_pending_migrations(
             "deletes_files": False,
         }
 
-    backup_info = (
-        backup_database(database, stamp or datetime.now().strftime("%Y%m%d_%H%M%S"), backup_dir)
-        if backup and pending
-        else {}
-    )
+    backup_info = {}
     applied: list[dict[str, Any]] = []
     conn = configure_connection(sqlite3.connect(database, timeout=20))
     try:
+        conn.execute("PRAGMA busy_timeout = 120000")
         with conn:
-            ensure_meta_tables(conn)
-            for migration in pending:
-                apply_one_migration(conn, migration)
-                applied.append(migration_to_dict(migration))
+            conn.execute("BEGIN IMMEDIATE")
+            # Another launcher may have finished while this connection waited.
+            before = migration_status(database, migrations_dir)
+            if not before["checksum_mismatches"]:
+                pending_versions = {item["version"] for item in before["pending"]}
+                pending = [
+                    migration for migration in list_migration_files(migrations_dir)
+                    if migration.version in pending_versions
+                ]
+                if backup and pending:
+                    backup_info = backup_database(
+                        database, stamp or datetime.now().strftime("%Y%m%d_%H%M%S"), backup_dir,
+                    )
+                if pending or not (before["applied"] and before["app_meta"]):
+                    ensure_meta_tables(conn)
+                    for migration in pending:
+                        apply_one_migration(conn, migration)
+                        applied.append(migration_to_dict(migration))
     finally:
         conn.close()
 

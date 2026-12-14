@@ -4,21 +4,32 @@ import json
 import sqlite3
 import sys
 import tempfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from services.statistics_service import get_statistics_from_sqlite
+from services.database_service import readonly_database_connection
+from services.statistics_service import get_statistics_headline_from_sqlite, get_statistics_sqlite_first
 
 
 def assert_equal(name: str, actual, expected) -> None:
     if actual != expected:
         raise AssertionError(f"{name}: expected {expected!r}, got {actual!r}")
+
+
+@contextmanager
+def database_with_lower_variable_limit(path):
+    with readonly_database_connection(path) as conn:
+        if hasattr(conn, "setlimit"):
+            # Force a failure if a query binds one parameter per eligible question.
+            conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 1)
+        yield conn
 
 
 def insert_question(
@@ -113,7 +124,7 @@ def main() -> None:
                 difficulty=4,
                 tags=["挖空"],
                 subject="挖空题",
-                legacy_path="挖空题/2026/2026-WK-测试卷-1-挖空题.tex",
+                legacy_path="挖空题/2026/2026-G-测试卷-1-挖空题.tex",
                 canonical_tex=r"\begin{tikzpicture}\draw (0,0)--(1,1);\end{tikzpicture}",
                 created_at=now,
                 updated_at=now,
@@ -128,6 +139,18 @@ def main() -> None:
                 VALUES (?, ?, ?)
                 """,
                 ("PQWK", "PWK", "QSTATSWK"),
+            )
+            insert_question(
+                conn,
+                question_id="QSTATSWKPATH",
+                question_type_id=1,
+                difficulty=4,
+                tags=["挖空"],
+                subject="挖空题",
+                legacy_path="挖空题/2026/2026-WK-测试卷-2-挖空题.tex",
+                canonical_tex="旧文件的挖空题",
+                created_at=now,
+                updated_at=now,
             )
             conn.execute(
                 "INSERT INTO paper(paper_id, year, paper_series, track, paper_name) VALUES (?, ?, ?, ?, ?)",
@@ -165,6 +188,10 @@ def main() -> None:
             conn.execute(
                 "INSERT INTO book(book_id, title) VALUES (?, ?)",
                 ("BSTATS", "统计教材"),
+            )
+            conn.execute(
+                "INSERT INTO book(book_id, title, source_code) VALUES (?, ?, ?)",
+                ("BJFSTATS", "统计教辅", "JF"),
             )
             conn.execute(
                 """
@@ -205,7 +232,10 @@ def main() -> None:
             )
             conn.commit()
 
-        stats = get_statistics_from_sqlite(str(db_path))
+        with patch("services.statistics_service.readonly_database_connection", database_with_lower_variable_limit):
+            headline = get_statistics_headline_from_sqlite(str(db_path))
+            stats = get_statistics_sqlite_first(str(db_path))
+        assert_equal("early headline matches full statistics", headline, {key: stats[key] for key in headline})
         assert_equal("source", stats["source"], "sqlite")
         assert_equal("sqlite_primary", stats["sqlite_primary"], True)
         assert_equal("fallback_used", stats["fallback_used"], False)
@@ -230,7 +260,9 @@ def main() -> None:
         assert_equal("topic_link_count", stats["topic_link_count"], 1)
         assert_equal("topic_linked_questions", stats["topic_linked_questions"], 1)
         assert_equal("topic_counts", stats["topic_counts"], {"统计专题": 1})
-        assert_equal("book_count", stats["book_count"], 1)
+        assert_equal("book_count", stats["book_count"], 2)
+        assert_equal("textbook_count", stats["textbook_count"], 1)
+        assert_equal("supplementary_book_count", stats["supplementary_book_count"], 1)
         assert_equal("book_link_count", stats["book_link_count"], 1)
         assert_equal("book_linked_questions", stats["book_linked_questions"], 1)
         assert_equal("book_counts", stats["book_counts"], {"统计教材": 1})

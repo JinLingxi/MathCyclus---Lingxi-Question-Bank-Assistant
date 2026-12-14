@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import hashlib
 import json
 from dataclasses import dataclass
@@ -355,16 +357,16 @@ def update_topic_intro(
 def list_topic_questions(
     db_path: str | None,
     topic_id: str,
-    group_name: str = "",
+    group_name: str | None = None,
     limit: int = 100,
     offset: int = 0,
 ) -> list[dict]:
-    """Return questions linked to one topic."""
+    """Return topic links, optionally restricted to a group (empty for the default group)."""
     safe_limit = _safe_limit(limit)
     safe_offset = _safe_offset(offset)
     clauses = ["tq.topic_id = ?"]
     params: list[Any] = [topic_id]
-    if group_name:
+    if group_name is not None:
         clauses.append("tq.group_name = ?")
         params.append(group_name)
     params.extend([safe_limit, safe_offset])
@@ -394,11 +396,11 @@ def list_topic_questions(
     return [dict(row) for row in rows]
 
 
-def count_topic_questions(db_path: str | None, topic_id: str, group_name: str = "") -> int:
+def count_topic_questions(db_path: str | None, topic_id: str, group_name: str | None = None) -> int:
     """Count questions linked to one topic."""
     clauses = ["topic_id = ?"]
     params: list[Any] = [topic_id]
-    if group_name:
+    if group_name is not None:
         clauses.append("group_name = ?")
         params.append(group_name)
     with readonly_database_connection(db_path) as conn:
@@ -610,7 +612,9 @@ def delete_topic_question_link(
     return {"topic_question_id": safe_link_id, "question_id": before.get("question_id") or "", "deleted": True, "revision_id": revision_id}
 
 
-def list_question_topic_links(db_path: str | None, question_id: str) -> list[dict]:
+def list_question_topic_links(
+    db_path: str | None, question_id: str, *, _connection: sqlite3.Connection | None = None,
+) -> list[dict]:
     """Return topic links for one question."""
     sql = """
         SELECT
@@ -629,6 +633,6 @@ def list_question_topic_links(db_path: str | None, question_id: str) -> list[dic
         WHERE tq.question_id = ?
         ORDER BY tm.sort_order, t.name, tq.group_name, tq.sort_order
     """
-    with readonly_database_connection(db_path) as conn:
+    with readonly_database_connection(db_path, connection=_connection) as conn:
         rows = conn.execute(sql, (question_id,)).fetchall()
     return [dict(row) for row in rows]

@@ -292,6 +292,24 @@ def _normalize_preview_spacing(s):
     return "".join(segment for _, segment in segments)
 
 
+_PROBLEM_PREVIEW_HEADER = re.compile(
+    r'\\begin\{problem\}(?:\[[^\]]*\])?\s*\{(.*?)\}\s*\{(.*?)\}\s*\{(.*?)\}\s*\{(.*?)\}\s*\{(.*?)\}'
+)
+
+
+def _format_problem_preview_source(match: re.Match) -> str:
+    year, paper_type, name, number, _ = match.groups()
+    if paper_type in {"BK", "JC", "JF"}:
+        return f"【{name}·{year}｜{number}】"
+    return f"【{year}  {name}，{number}】"
+
+
+def problem_preview_source(tex: str) -> str:
+    """Return a source label for previews that present their own question heading."""
+    match = _PROBLEM_PREVIEW_HEADER.search(tex)
+    return _format_problem_preview_source(match) if match else ""
+
+
 def latex_to_markdown(content, show_title=True):
     """简单的 LaTeX 转 Markdown 用于预览"""
     # Imported PDF drafts may contain a stray ``$`` around a set/complement
@@ -323,12 +341,9 @@ def latex_to_markdown(content, show_title=True):
         
     # 提取 problem / question 环境参数
     # 使用 re.finditer 处理多题情况
-    problem_header_pat = r'\\begin\{problem\}(?:\[[^\]]*\])?\s*\{(.*?)\}\s*\{(.*?)\}\s*\{(.*?)\}\s*\{(.*?)\}\s*\{(.*?)\}'
-    for match in reversed(list(re.finditer(problem_header_pat, content))):
-        year, ptype, name, num, subj = match.groups()
+    for match in reversed(list(_PROBLEM_PREVIEW_HEADER.finditer(content))):
         if show_title:
-            header = (f"**【{name}·{year}｜{num}】**\n\n" if ptype == 'BK'
-                      else f"**【{year}  {name}，{num}】**\n\n")
+            header = f"**{_format_problem_preview_source(match)}**\n\n"
             content = content[:match.start()] + header + content[match.end():]
         else:
             # 将原有的 \begin{problem}... 标签直接去掉，不重复添加 Markdown header

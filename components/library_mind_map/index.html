@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="map.css">
+  <script src="map.js" defer></script>
+</head>
+<body>
+  <section id="map" aria-label="论文思维导图">
+    <div class="tools">
+      <button id="smaller" type="button" aria-label="缩小">−</button>
+      <button id="fit" type="button">适应宽度</button>
+      <button id="larger" type="button" aria-label="放大">+</button>
+      <button id="expand" type="button">展开画布</button>
+    </div>
+    <div id="viewport" tabindex="0" aria-label="可滚动的思维导图画布">
+      <div id="stage">
+        <canvas id="edges" aria-hidden="true"></canvas>
+        <div id="left" class="lane"></div>
+        <div id="root" class="root"></div>
+        <div id="right" class="lane"></div>
+      </div>
+    </div>
+  </section>
+</body>
+</html>

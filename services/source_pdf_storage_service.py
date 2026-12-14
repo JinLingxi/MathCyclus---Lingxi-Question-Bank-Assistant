@@ -2,23 +2,16 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
 import stat
 import tempfile
 from pathlib import Path
 
+from services.file_service import sha256_file as sha256_file
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_PDF_ROOT = PROJECT_ROOT / "data" / "source_pdfs"
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def source_object_path(digest: str, root: str | Path) -> Path:

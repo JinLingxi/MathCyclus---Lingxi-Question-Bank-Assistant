@@ -1,10 +1,46 @@
 import json,sqlite3,unittest,tempfile
+from contextlib import closing
 from pathlib import Path
 from services.import_service import _upsert_book_link_from_draft_conn
 from services.export_service import _apply_source_context,_book_position_label
 from utils.latex_ops import latex_to_markdown
 
 class TextbookContextTests(unittest.TestCase):
+    def test_book_source_codes_are_distinct_and_preserved_in_tex(self):
+        from services.export_service import question_to_legacy_tex
+        from services.question_db_service import QuestionListFilters, get_question, list_questions
+        from services.source_relation_service import upsert_question_book_link
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'books.sqlite3'
+            with closing(sqlite3.connect(path)) as db, db:
+                db.row_factory = sqlite3.Row
+                schema = Path(__file__).resolve().parents[1] / 'db/schema.sql'
+                db.executescript(schema.read_text(encoding='utf-8'))
+                db.executemany('INSERT INTO question(question_id, stem_tex) VALUES(?, ?)',
+                               [('first', '题干'), ('second', '题干')])
+                extra = {'source_kind': '教材', 'book_title': '数学', 'book_volume': '第一册'}
+                _upsert_book_link_from_draft_conn(db, 'first', {'extra_json': json.dumps(extra)})
+                extra['source_kind'] = '教辅'
+                _upsert_book_link_from_draft_conn(db, 'second', {'extra_json': json.dumps(extra)})
+
+            upsert_question_book_link(str(path), 'second', title='数学', volume='第一册', source_code='JF')
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM book_exercise_question').fetchone()[0], 2)
+            for filters, expected in (
+                (QuestionListFilters(source_kind='教材', book_title='数学'), 'first'),
+                (QuestionListFilters(source_kind='教辅', book_title='数学'), 'second'),
+                (QuestionListFilters(paper_series='JF'), 'second'),
+            ):
+                self.assertEqual([q['question_id'] for q in list_questions(str(path), filters)], [expected])
+            self.assertEqual(list_questions(str(path), QuestionListFilters(paper_series='G')), [])
+            for qid, code in (('first', 'JC'), ('second', 'JF')):
+                question = get_question(str(path), qid)
+                self.assertEqual(question['book_source_code'], code)
+                tex = question_to_legacy_tex(question)
+                self.assertIn(f'{{第一册}}{{{code}}}{{数学}}', tex)
+                self.assertIn('数学·第一册', latex_to_markdown(tex))
+
     def test_chapter_section_column_and_group_survive_independently(self):
         db=sqlite3.connect(':memory:');db.row_factory=sqlite3.Row
         db.executescript((Path(__file__).resolve().parents[1]/'db/schema.sql').read_text(encoding='utf8'))

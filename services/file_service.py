@@ -1,9 +1,20 @@
 import csv
 import datetime
+import hashlib
 import os
 import shutil
 import tempfile
 import time
+from pathlib import Path
+
+
+def sha256_file(path: str | os.PathLike[str]) -> str:
+    """Return the SHA-256 hex digest, reading large files in bounded chunks."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _same_filesystem_temp_path(target_path: str) -> str:

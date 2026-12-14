@@ -15,11 +15,20 @@ from typing import Any
 import fitz
 from PIL import Image, ImageStat
 
+from services.file_service import sha256_file as file_sha256
+from utils.core_config import BOOK_SOURCE_CODES, book_source_code
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_JOBS_ROOT = PROJECT_ROOT / "data" / "imports" / "pdf_jobs"
 JOB_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")
 SOURCE_TYPES = {"pdf_paper", "pdf_book", "pdf_topic", "pdf_misc"}
+
+
+def _pdf_book_source_kind(metadata: dict[str, Any]) -> str:
+    return BOOK_SOURCE_CODES[book_source_code(metadata.get("book_source_code")) or "JC"]
+
+
 EDITABLE_CANDIDATE_FIELDS = {
     "review_status",
     "review_reason",
@@ -90,14 +99,6 @@ def _save_pdf_import_state(job_dir: Path, manifest: dict[str, Any], payload: dic
         drafts=payload.get("questions") or [],
         unassigned_blocks=payload.get("unassigned_blocks") or [],
     )
-
-
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as file_obj:
-        for chunk in iter(lambda: file_obj.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _ocr_prompt_metadata() -> dict[str, str]:
@@ -486,11 +487,15 @@ def refresh_pdf_import_source_metadata(
     normalized = {str(key): value for key, value in source_metadata.items() if value not in (None, "")}
     source = manifest.setdefault("source", {})
     existing_metadata = source.get("metadata") if isinstance(source.get("metadata"), dict) else {}
+    source_type = str(source.get("source_type") or payload.get("source_type") or "pdf_misc")
+    if source_type == "pdf_book":
+        normalized["book_source_code"] = book_source_code(
+            normalized.get("book_source_code") or existing_metadata.get("book_source_code")
+        ) or "JC"
     existing_metadata.update(normalized)
     source["metadata"] = existing_metadata
     payload["source_metadata"] = dict(normalized)
     match_result: dict[str, Any] = {"status": "not_applicable", "candidates": []}
-    source_type = str(source.get("source_type") or payload.get("source_type") or "pdf_misc")
     paper_like = source_type == "pdf_paper" or (
         source_type == "pdf_misc"
         and bool(normalized.get("source_name") or normalized.get("paper_standard_id"))
@@ -525,7 +530,7 @@ def refresh_pdf_import_source_metadata(
         extra["source_metadata"] = dict(normalized)
         extra["source_type"] = "pdf_paper" if paper_like else source_type
         extra["source_kind"] = "试卷" if paper_like else (
-            "教材" if source_type == "pdf_book" else "专题" if source_type == "pdf_topic" else "未标记来源"
+            _pdf_book_source_kind(normalized) if source_type == "pdf_book" else "专题" if source_type == "pdf_topic" else "未标记来源"
         )
         if normalized.get("year") or normalized.get("year_or_volume"):
             extra["detected_year"] = normalized.get("year") or normalized.get("year_or_volume")
@@ -886,16 +891,23 @@ def commit_pdf_import_candidates(
 
         extra = dict(candidate.get("extra") or {})
         source_metadata = dict(extra.get("source_metadata") or payload.get("source_metadata") or {})
+        source_type = str(payload.get("source_type") or "")
+        is_book = source_type == "pdf_book"
+        source_kind = _pdf_book_source_kind(source_metadata) if is_book else (
+            "试卷" if source_type == "pdf_paper" else "教材"
+        )
         extra.update(
             {
-                "source_kind": "试卷" if str(payload.get("source_type") or "") == "pdf_paper" else "教材",
+                "source_kind": source_kind,
                 "detected_question_number": extra.get("question_number") or "",
                 "detected_year": extra.get("detected_year") or source_metadata.get("year") or source_metadata.get("year_or_volume") or "",
                 "detected_source": extra.get("detected_source") or source_metadata.get("source_name") or "",
-                "paper_series": extra.get("paper_series") or source_metadata.get("paper_series") or "G",
+                "paper_series": "" if is_book else extra.get("paper_series") or source_metadata.get("paper_series") or "G",
                 "track": extra.get("track") or source_metadata.get("track") or "",
             }
         )
+        if is_book:
+            extra.setdefault("book_volume", source_metadata.get("year_or_volume") or "")
         draft_assets = []
         for raw_asset in candidate.get("assets") or []:
             if not isinstance(raw_asset, dict):
@@ -1170,7 +1182,7 @@ def split_pages_into_question_drafts(
     sequence = 0
     source_kind_label = {
         "pdf_paper": "试卷",
-        "pdf_book": "教材",
+        "pdf_book": _pdf_book_source_kind(source_metadata or {}),
         "pdf_topic": "专题",
         "pdf_misc": "未标记来源",
     }.get(str(source_type or ""), "未标记来源")

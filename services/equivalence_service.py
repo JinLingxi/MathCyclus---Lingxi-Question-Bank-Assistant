@@ -10,6 +10,7 @@ from collections import Counter
 from pathlib import Path
 
 from services.database_service import BASE_DIR, database_connection, readonly_database_connection
+from services.read_cache_service import cached_database_read
 
 
 PROJECT_ROOT = Path(BASE_DIR)
@@ -123,6 +124,7 @@ def list_equivalence_relations(
     return [dict(row) for row in rows]
 
 
+@cached_database_read(maxsize=512)
 def list_question_equivalence_relations(
     db_path: str | None = None,
     question_id: str = "",

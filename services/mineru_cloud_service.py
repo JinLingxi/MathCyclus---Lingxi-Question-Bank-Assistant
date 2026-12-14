@@ -6,7 +6,6 @@ content list into our PDF draft format remains the document parser's job.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import time
@@ -15,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 import requests
+
+from services.file_service import sha256_file
 
 
 DEFAULT_BASE_URL = "https://mineru.net/api/v4"
@@ -126,7 +127,7 @@ def submit_pdf(pdf_path: str | Path, *, config: dict[str, Any] | None = None) ->
     return {
         "batch_id": batch_id,
         "file_name": source.name,
-        "sha256": _sha256(source),
+        "sha256": sha256_file(source),
     }
 
 
@@ -191,11 +192,3 @@ def parse_pdf_to_directory(pdf_path: str | Path, output_dir: str | Path, *, conf
     completed = poll_batch(submitted["batch_id"], config=config)
     downloaded = download_batch_results(completed, output_dir, config=config)
     return {**submitted, **downloaded, "parser": "mineru_cloud"}
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as file_obj:
-        for chunk in iter(lambda: file_obj.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()

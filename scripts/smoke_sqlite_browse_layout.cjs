@@ -42,7 +42,7 @@ async function measure(page) {
       for (const surface of ['browse', 'exam']) {
         if (surface === 'exam') {
           await sidebar.getByText(/组卷服务/).first().click();
-          await page.getByText('SQLite 试用选题预览', {exact:true}).waitFor({timeout:30000});
+          await page.getByText('选题预览', {exact:true}).waitFor({timeout:30000});
         }
         await page.locator('.mc-db-code-preview-anchor').first().waitFor({state:'attached',timeout:30000});
         await page.waitForFunction(() => !document.querySelector('[data-testid="stSpinner"]'));

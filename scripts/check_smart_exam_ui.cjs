@@ -1,7 +1,6 @@
 /* Compact default controls, difficulty presets, and explicit candidate refresh. */
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const links='C:/Users/pc/AppData/Local/ms-playwright/.links';
-const {chromium}=require(fs.readFileSync(path.join(links,fs.readdirSync(links)[0]),'utf8').trim());
+const { chromium } = require('./browser_test_runtime.cjs');
 (async()=>{
  const browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});
  const dir='reports/smart_exam_ui';fs.mkdirSync(dir,{recursive:true});
@@ -10,7 +9,7 @@ const {chromium}=require(fs.readFileSync(path.join(links,fs.readdirSync(links)[0
   await page.goto(process.env.MATHCYCLUS_UI_URL||'http://127.0.0.1:8652');
   await page.locator('[data-testid="stSidebar"]').getByText(/组卷服务/).first().click({timeout:60000});
   await page.getByRole('button',{name:'智能组卷',exact:true}).click();
-  const generate=page.getByRole('button',{name:'生成候选池',exact:true});
+  const generate=page.getByRole('button',{name:'生成初选方案',exact:true});
   await generate.waitFor({timeout:60000});
   const records=[];
   for(const width of [1600,1366,420]){
@@ -49,8 +48,9 @@ const {chromium}=require(fs.readFileSync(path.join(links,fs.readdirSync(links)[0
   assert.deepEqual(values,['0','2'],'Difficulty preset did not update the actual bounds');
   await page.getByText('高级设置',{exact:true}).click();
   await generate.click();
+  await page.getByText('候选池与入选依据',{exact:true}).click();
   await page.getByText(/全库匹配 .*同题去重后/).waitFor({timeout:60000});
-  assert.equal(await page.locator('.mc-smart-exam-progress .current').textContent(),'候选池');
+  assert.equal(await page.locator('.mc-smart-exam-progress .current').textContent(),'初选与预检');
   await page.getByRole('button',{name:'换一批候选',exact:true}).click();
   await page.getByText(/全库匹配 .*同题去重后/).waitFor({timeout:60000});
   await page.getByText('高级设置',{exact:true}).click();

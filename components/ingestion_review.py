@@ -280,7 +280,7 @@ def _run_bulk_review_action(db_path, rows, mode):
             continue
         extra = metadata(draft.get('extra_json'))
         conflicts = find_paper_position_conflict(db_path, extra)
-        matches = find_question_content_matches(
+        matches = [] if mode == 'all' else find_question_content_matches(
             db_path, draft.get('stem_tex') or '',
             choices=json.loads(draft.get('choices_json') or '[]'),
             question_type_id=draft.get('question_type_id'), max_results=3,
@@ -309,6 +309,16 @@ def _run_bulk_review_action(db_path, rows, mode):
     if errors:
         st.caption('；'.join(errors[:5]))
 def render(db_path, render_preview, render_duplicate_preview):
+    if db_path and not os.path.isfile(db_path):
+        from scripts.archived_checkpoint import ROOT
+        from pathlib import Path
+        path = Path(db_path)
+        if not path.is_absolute():
+            path = ROOT / path
+        if path.is_relative_to(ROOT / 'data/imports'):
+            from components.archived_import_review import render_archived
+            render_archived(path, render_preview)
+            return
     st.markdown(REVIEW_STYLE, unsafe_allow_html=True)
     components.html(
         """
@@ -376,10 +386,11 @@ def render(db_path, render_preview, render_duplicate_preview):
     if len(roots) > 1:
         st.selectbox('', root_ids, format_func=lambda i: by_id[i]['label'], key=key, label_visibility='collapsed')
     root = by_id[st.session_state[key]]
-    is_book = root['metadata'].get('source_kind') == '教材'
-    group_label = '章节' if is_book else '年份'
-    item_label = '小节' if is_book else '试卷'
-    unit_label = '个小节' if is_book else '套试卷'
+    is_book = root['metadata'].get('source_kind') in ('教材', '教辅', 'JC', 'JF')
+    is_volume_task = is_book and root['metadata'].get('unit_kind') == 'volumes'
+    group_label = '册次' if is_volume_task else '章节' if is_book else '年份'
+    item_label = '分册' if is_volume_task else '小节' if is_book else '试卷'
+    unit_label = '个分册' if is_volume_task else '个小节' if is_book else '套试卷'
     subtree = descendants(nodes, root['batch_id'])
     papers = [n for n in nodes if n['batch_id'] in subtree and n.get('hierarchy_level') == 1]
     if not papers:
@@ -393,7 +404,8 @@ def render(db_path, render_preview, render_duplicate_preview):
         paper['year'] = str(year)
     years = sorted({p['year'] for p in papers}, reverse=True)
     if is_book:
-        years.sort(key=lambda y: min(p['metadata'].get('page_start', 999999) for p in papers if p['year'] == y))
+        order_field = 'volume_order' if is_volume_task else 'page_start'
+        years.sort(key=lambda y: min(p['metadata'].get(order_field, 999999) for p in papers if p['year'] == y))
     year_key = 'ingestion_review_year'
     if st.session_state.get(year_key) not in years:
         st.session_state[year_key] = years[0]
@@ -405,7 +417,7 @@ def render(db_path, render_preview, render_duplicate_preview):
     with middle:
         st.markdown(f'#### {item_label}')
         choices = sorted([p for p in papers if p['year'] == year],
-                         key=lambda p: (p['metadata'].get('page_start', 999999), p['label']))
+                         key=lambda p: (p['metadata'].get('volume_order' if is_volume_task else 'page_start', 999999), p['label']))
         ids = [p['batch_id'] for p in choices]
         paper_key = 'ingestion_review_paper'
         if st.session_state.get(paper_key) not in ids:
@@ -421,7 +433,7 @@ def render(db_path, render_preview, render_duplicate_preview):
                                key=f'ingestion_bulk_scope_{root["batch_id"]}')
         year_papers = sorted(
             [paper for paper in papers if batch_scope == '整个任务' or paper['year'] == year],
-            key=lambda paper: (paper['metadata'].get('page_start', 999999), paper['label']),
+            key=lambda paper: (paper['metadata'].get('volume_order' if is_volume_task else 'page_start', 999999), paper['label']),
         )
         scope_count = sum(paper['draft_count'] for paper in year_papers)
         scope_title = (year if is_book else f'{year} 年') if batch_scope == current_scope else root['label']

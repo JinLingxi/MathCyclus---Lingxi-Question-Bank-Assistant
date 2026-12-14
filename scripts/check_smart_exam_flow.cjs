@@ -1,7 +1,6 @@
 // Candidate generation and session-only basket updates; never click final export.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const links='C:/Users/pc/AppData/Local/ms-playwright/.links';
-const {chromium}=require(fs.readFileSync(path.join(links,fs.readdirSync(links)[0]),'utf8').trim());
+const { chromium } = require('./browser_test_runtime.cjs');
 (async()=>{
  const browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});
  const dir='reports/smart_exam_flow';fs.mkdirSync(dir,{recursive:true});
@@ -13,14 +12,12 @@ const {chromium}=require(fs.readFileSync(path.join(links,fs.readdirSync(links)[0
   await page.getByRole('button',{name:'关闭试题篮',exact:true}).click();
   const manual=await page.locator('.mc-db-browse-title').first().textContent();
   await page.getByRole('button',{name:'智能组卷',exact:true}).click();
-  await page.getByRole('button',{name:'生成候选池',exact:true}).click();
-  await page.getByText(/全库匹配 .*同题去重后/).waitFor({timeout:60000});
   await page.getByRole('button',{name:'生成初选方案',exact:true}).click();
   await page.getByText(/初选 10 \/ 10 题 · 保留手选 1 题/).waitFor({timeout:60000});
   await page.getByText('高级设置',{exact:true}).click();
   const unknownLimit=page.getByRole('spinbutton',{name:'未标注难度题的数量上限',exact:true});
   await unknownLimit.fill('0');await unknownLimit.press('Tab');
-  await page.getByText('条件已变化，请重新生成候选池。',{exact:true}).waitFor();
+  await page.getByText('试题篮或条件已变化，请重新生成初选方案。',{exact:true}).waitFor();
   await page.getByRole('button',{name:'确认放入试题篮',exact:true}).waitFor({state:'detached'});
   assert.equal(await page.getByRole('button',{name:'确认放入试题篮',exact:true}).count(),0);
   await unknownLimit.fill('10');await unknownLimit.press('Tab');
@@ -51,8 +48,6 @@ const {chromium}=require(fs.readFileSync(path.join(links,fs.readdirSync(links)[0
   await page.waitForTimeout(600);
   fs.writeFileSync(path.join(dir,'quota_state.txt'),await page.locator('body').innerText());
   await page.getByText(/本次目标 20 题，以以上题型配额为准/).waitFor();
-  await page.getByRole('button',{name:'生成候选池',exact:true}).click();
-  await page.getByText(/全库匹配 .*同题去重后/).waitFor({timeout:60000});
   await page.getByRole('button',{name:'生成初选方案',exact:true}).click();
   await page.getByText(/其他还缺/).waitFor({timeout:60000});
   assert(await page.getByRole('button',{name:'确认放入试题篮',exact:true}).isDisabled());

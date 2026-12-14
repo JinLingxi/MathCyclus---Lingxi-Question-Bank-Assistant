@@ -7,7 +7,8 @@ from pathlib import Path
 from contextlib import contextmanager
 
 from services.smart_exam_service import (CandidateOptions, build_candidate_pool, load_exam_rows,
-    plan_selection, ensure_plan_current, question_ref)
+    plan_selection, replace_plan_question, inspect_exam_plan, ensure_plan_current, question_ref,
+    STANDARD_EXAM_TYPE_ORDER)
 from services.question_db_service import QuestionListFilters
 from services.exam_basket_service import (materialize_exam_blocks, upgrade_basket_refs,
                                          increment_sqlite_exam_usage)
@@ -47,6 +48,18 @@ class SmartExamTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_taxonomy_limits_candidates_but_keeps_manual_questions(self):
+        filters = QuestionListFilters(year=2024, question_ids=("Q000002", "Q000004", "Q009999"))
+        pool = build_candidate_pool(self.db, filters=filters)
+        self.assertEqual(set(pool["eligible_ids"]), {"Q000002", "Q000004"})
+        pinned = load_exam_rows(self.db, question_ids=["Q000001"])
+        plan = plan_selection(pool, target_count=3, pinned_rows=pinned)
+        self.assertTrue(plan["ready"])
+        self.assertEqual({r["question_id"] for r in plan["rows"]}, {"Q000001", "Q000002", "Q000004"})
+        empty = build_candidate_pool(self.db, filters=QuestionListFilters(question_ids=()))
+        self.assertFalse(empty["rows"])
+        self.assertFalse(plan_selection(empty, target_count=2, pinned_rows=pinned)["ready"])
 
     def add(self, qid, kind, difficulty, subject, year, stem=None, choices="[]"):
         with self.connection() as conn:
@@ -110,6 +123,53 @@ class SmartExamTests(unittest.TestCase):
             conn.execute("UPDATE question SET stem_tex='changed' WHERE question_id=?",(plan["rows"][0]["question_id"],))
         with self.assertRaises(ValueError):
             ensure_plan_current(self.db,plan["rows"])
+
+    def test_replacing_one_slot_keeps_manual_questions_order_and_type_quota(self):
+        self.add("Q000010", 1, 2, "函数", 2025)
+        pool = build_candidate_pool(self.db, limit=0)
+        manual = load_exam_rows(self.db, question_ids=["Q000002"])
+        plan = plan_selection(pool, target_count=3, pinned_rows=manual,
+                              quotas={"multiple_choice": 1, "single_choice": 1, "solution": 1})
+        self.assertTrue(plan["ready"])
+        self.assertEqual(plan["rows"][1]["type_code"], "single_choice")
+        swapped = replace_plan_question(pool, plan, 1, excluded_ids=["Q000001"])
+        self.assertTrue(swapped["ready"])
+        self.assertEqual(swapped["kept_count"], 1)
+        self.assertEqual(swapped["rows"][0], plan["rows"][0])
+        self.assertEqual(swapped["rows"][2], plan["rows"][2])
+        self.assertNotEqual(swapped["rows"][1]["question_id"], plan["rows"][1]["question_id"])
+        self.assertEqual(swapped["rows"][1]["type_code"], "single_choice")
+        with self.assertRaises(ValueError):
+            replace_plan_question(pool, plan, 0)
+        with self.assertRaisesRegex(ValueError, "没有其他"):
+            replace_plan_question(pool, plan, 2)
+
+    def test_preflight_catches_missing_stem_and_solution_images_and_reports_template_points(self):
+        with self.connection() as conn:
+            conn.execute("UPDATE question SET stem_tex=?,solution_tex=? WHERE question_id='Q000004'",
+                         (r"\includegraphics{missing.png}", r"解答 \questionasset{solution_01}"))
+        rows = load_exam_rows(self.db, question_ids=["Q000004"])
+        report = inspect_exam_plan(self.db, rows, paper=True, project_root=self.root)
+        self.assertEqual(report["missing_images"], [
+            {"question_id": "Q000004", "references": ["missing.png", "solution_01"]},
+        ])
+        self.assertEqual(report["points"], [12])
+        standard = inspect_exam_plan(self.db, [{"type_code": code} for code in STANDARD_EXAM_TYPE_ORDER],
+                                     paper=True, project_root=self.root)
+        self.assertTrue(standard["standard_order"])
+        self.assertEqual(standard["total_points"], 150)
+        self.assertEqual(standard["points"][-5:], [13, 15, 15, 17, 17])
+
+    def test_hand_selection_only_processes_matching_images(self):
+        with self.connection() as conn:
+            for qid in ("Q000001", "Q000002"):
+                conn.execute("INSERT INTO question_asset(asset_id,question_id,role,file_path) VALUES(?,?,?,?)",
+                             (qid, qid, "problem", qid + ".png"))
+        with patch("services.smart_exam_service.preferred_asset_alias", return_value="figure") as alias:
+            rows = load_exam_rows(self.db, question_ids=["Q000002"])
+            alias.assert_called_once()
+            self.assertEqual(alias.call_args.args[0]["question_id"], "Q000002")
+            self.assertEqual(rows[0]["asset_fingerprint"][0]["alias"], "figure")
 
     def test_same_text_different_registered_images_are_not_collapsed(self):
         self.add("Q000010",1,1,"集合",2000,stem="图形题")

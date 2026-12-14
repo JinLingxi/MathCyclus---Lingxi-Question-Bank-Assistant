@@ -8,6 +8,7 @@ from typing import Any
 
 from services.database_service import existing_database_connection, row_to_dict
 from services.revision_service import insert_question_revision_from_conn
+from utils.core_config import book_source_code
 
 
 def stable_id(prefix: str, *values: object, length: int = 12) -> str:
@@ -240,7 +241,7 @@ def delete_question_paper_link(
         return {"paper_question_id": safe_link_id, "question_id": question_id, "deleted": True, "revision_id": revision_id}
 
 
-def _book_by_identity(
+def find_book_by_identity(
     conn,
     title: str,
     publisher: str,
@@ -248,16 +249,35 @@ def _book_by_identity(
     grade: str,
     volume: str,
     curriculum_version: str,
+    source_code: str,
 ) -> dict[str, Any]:
     row = conn.execute(
         """
         SELECT *
         FROM book
         WHERE title = ? AND publisher = ? AND edition = ? AND grade = ? AND volume = ? AND curriculum_version = ?
+          AND source_code = ?
         """,
-        (title, publisher, edition, grade, volume, curriculum_version),
+        (title, publisher, edition, grade, volume, curriculum_version, source_code),
     ).fetchone()
-    return row_to_dict(row)
+    if row is not None or source_code != "JC" or re.search(r"（\d{4}年版）$", title):
+        return row_to_dict(row)
+    # Old import drafts may still carry the unversioned textbook name.
+    # Keep their book ID when the remaining identity fields give one match.
+    matches = conn.execute(
+        """
+        SELECT * FROM book
+        WHERE substr(title, 1, length(?)) = ?
+          AND substr(title, length(?) + 1) GLOB '（[0-9][0-9][0-9][0-9]年版）'
+          AND publisher = ? AND edition = ? AND grade = ? AND volume = ?
+          AND curriculum_version = ? AND source_code = ?
+        LIMIT 2
+        """,
+        (title, title, title, publisher, edition, grade, volume, curriculum_version, source_code),
+    ).fetchall()
+    if len(matches) > 1:
+        raise ValueError("同名教材存在多个版本，请使用带年份的教材名。")
+    return row_to_dict(matches[0]) if matches else {}
 
 
 def _book_section_by_identity(conn, book_id: str, parent_section_id: str | None, title: str) -> dict[str, Any]:
@@ -286,6 +306,7 @@ def _book_link_snapshot(conn, book_exercise_question_id: str) -> dict[str, Any]:
                 b.edition,
                 b.grade,
                 b.volume,
+                b.source_code,
                 s.title AS section_title
             FROM book_exercise_question beq
             JOIN book b ON b.book_id = beq.book_id
@@ -307,6 +328,7 @@ def upsert_question_book_link(
     grade: str = "",
     volume: str = "",
     curriculum_version: str = "",
+    source_code: str = "JC",
     book_description: str = "",
     section_title: str = "",
     parent_section_id: str | None = None,
@@ -328,7 +350,10 @@ def upsert_question_book_link(
     if not safe_question_id:
         raise ValueError("question_id 不能为空")
     if not safe_title:
-        raise ValueError("教材 title 不能为空")
+        raise ValueError("书名不能为空")
+    source_code = book_source_code(source_code)
+    if not source_code:
+        raise ValueError("书目来源代码只支持 JC 或 JF")
     publisher = _text(publisher)
     edition = _text(edition)
     grade = _text(grade)
@@ -341,7 +366,8 @@ def upsert_question_book_link(
 
     with existing_database_connection(db_path) as conn:
         _ensure_question_exists(conn, safe_question_id)
-        book = _book_by_identity(conn, safe_title, publisher, edition, grade, volume, curriculum_version)
+        identity = (safe_title, publisher, edition, grade, volume, curriculum_version)
+        book = find_book_by_identity(conn, *identity, source_code)
         if book:
             book_id = str(book["book_id"])
             conn.execute(
@@ -354,13 +380,13 @@ def upsert_question_book_link(
                 (_text(book_description), _text(book_description), book_id),
             )
         else:
-            book_id = stable_id("B", safe_title, publisher, edition, grade, volume, curriculum_version)
+            book_id = stable_id("B", *identity) if source_code == "JC" else stable_id("B", *identity, source_code)
             conn.execute(
                 """
-                INSERT INTO book(book_id, title, publisher, edition, grade, volume, curriculum_version, description)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO book(book_id, title, publisher, edition, grade, volume, curriculum_version, description, source_code)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (book_id, safe_title, publisher, edition, grade, volume, curriculum_version, _text(book_description)),
+                (book_id, *identity, _text(book_description), source_code),
             )
 
         section_id = None

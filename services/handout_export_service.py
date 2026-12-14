@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from services.export_service import question_to_legacy_tex, copy_graphics_for_export, copy_questionassets_for_export
+from services.export_service import question_to_export_tex, copy_graphics_for_export, copy_questionassets_for_export
 from services.question_db_service import get_question
 from services.database_service import resolve_database_path
 
@@ -50,7 +50,7 @@ def export_handout(output_dir: str | Path, *, db_path: str | None = None,
         else:
             parts = []
             for question in questions:
-                tex = question_to_legacy_tex(question)
+                tex = question_to_export_tex(question)
                 tex, graphics = copy_graphics_for_export(question, tex, staged, ROOT)
                 tex, assets = copy_questionassets_for_export(
                     question, tex, staged, ROOT, db_path=resolve_database_path(db_path))

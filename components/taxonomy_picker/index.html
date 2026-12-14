@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="picker.css">
+  <script defer src="picker.js"></script>
+</head>
+<body>
+  <strong id="context"></strong>
+  <div id="editor" hidden>
+    <div class="row" id="parts"></div>
+    <form id="newPart" class="row" hidden>
+      <input id="partName" placeholder="例如（2）（i）" aria-label="小问编号" required>
+      <button>添加小问</button>
+    </form>
+    <div class="row" id="kinds"></div>
+  </div>
+  <div class="row search">
+    <input id="search" type="search" autocomplete="off">
+    <label><input type="checkbox" id="used"> 仅显示有题的标签</label>
+  </div>
+  <div id="tabs" class="row"></div>
+  <div id="browser"></div>
+  <form id="create" class="row" hidden>
+    <input id="name" required maxlength="80" aria-label="新增标签名称">
+    <button>新增并选中</button>
+  </form>
+  <div id="selected"></div>
+  <div id="message" role="status"></div>
+  <footer class="row">
+    <button id="reuse" hidden>沿用上一题标签</button>
+    <button id="clear">清空</button>
+    <button id="cancel">取消</button>
+    <button id="save" class="primary">确定</button>
+    <button id="next" hidden>保存并下一题</button>
+  </footer>
+</body>
+</html>

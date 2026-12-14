@@ -1,6 +1,5 @@
 const fs=require('fs'),path=require('path'),assert=require('node:assert/strict');
-const links='C:/Users/pc/AppData/Local/ms-playwright/.links';
-const {chromium}=require(fs.readFileSync(path.join(links,fs.readdirSync(links)[0]),'utf8').trim());
+const { chromium } = require('./browser_test_runtime.cjs');
 const out=path.resolve('data/reports/review_actions');fs.mkdirSync(out,{recursive:true});
 (async()=>{
  const browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});

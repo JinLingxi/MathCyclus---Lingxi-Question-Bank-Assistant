@@ -17,6 +17,8 @@ from services.equivalence_service import record_equivalence_event_from_conn
 from services.revision_service import insert_question_revision_from_conn
 from services.question_similarity_service import score_question_pair
 from services.question_text_format_service import normalize_choice_blank_stop
+from services.source_relation_service import find_book_by_identity
+from utils.core_config import book_source_code
 
 
 PROJECT_ROOT = Path(BASE_DIR)
@@ -737,7 +739,9 @@ def list_ready_draft_ids(db_path: str | None, batch_id: str = "") -> list[str]:
     return [str(row[0]) for row in rows]
 
 
-def find_paper_position_conflict(db_path: str | None, extra: dict[str, Any]) -> list[dict[str, Any]]:
+def find_paper_position_conflict(
+    db_path: str | None, extra: dict[str, Any], *, connection=None
+) -> list[dict[str, Any]]:
     """Find existing questions occupying the same paper/year/question position."""
     if str(extra.get("source_kind") or "").strip() != "试卷":
         return []
@@ -746,7 +750,7 @@ def find_paper_position_conflict(db_path: str | None, extra: dict[str, Any]) -> 
         return []
     sub_number = str(extra.get("sub_number") or "").strip()
     paper_standard_id = str(extra.get("paper_standard_id") or "").strip()
-    with readonly_database_connection(db_path) as conn:
+    with readonly_database_connection(db_path, connection=connection) as conn:
         paper_id = ""
         if paper_standard_id:
             row = conn.execute(
@@ -783,6 +787,19 @@ def find_paper_position_conflict(db_path: str | None, extra: dict[str, Any]) -> 
             (paper_id, question_number, sub_number),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def _guard_new_paper_position(conn, draft: dict[str, Any]) -> None:
+    extra = _draft_extra(draft)
+    if str(extra.get("source_kind") or "").strip() != "试卷" or not extra.get("detected_question_number"):
+        return
+    # Recheck under the write transaction after any earlier review or batch preflight.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    matches = find_paper_position_conflict(None, extra, connection=conn)
+    if matches:
+        ids = "、".join(row["question_id"] for row in matches)
+        raise ValueError(f"该试卷题位已有题目 {ids}，请核对来源或复用已有题目，不能重复新增。")
 
 
 def find_question_content_matches(
@@ -1325,6 +1342,8 @@ def _draft_preview_question(question_id: str, draft: dict[str, Any], base: dict[
     extra = _draft_extra(draft)
     tags = _safe_json_list(draft.get("tags_json"))
     default_topic = tags[0] if tags else ""
+    source_code = book_source_code(extra.get("source_kind"))
+    book_volume = (extra.get("book_volume") or extra.get("year_or_volume") or "") if source_code else ""
     question = dict(base or {})
     question.update(
         {
@@ -1345,6 +1364,8 @@ def _draft_preview_question(question_id: str, draft: dict[str, Any], base: dict[
             "usage_count": question.get("usage_count") or 0,
             "detected_year": _coerce_year(extra.get("detected_year")),
             "paper_series": extra.get("paper_series") or "G",
+            "book_source_code": source_code,
+            "book_volume": book_volume,
             "detected_source": extra.get("detected_source") or draft.get("source_label") or "",
             "detected_question_number": extra.get("detected_question_number") or "",
             "detected_topic": extra.get("detected_topic") or default_topic,
@@ -2145,9 +2166,10 @@ def _copy_draft_assets_to_question_conn(
 
 
 def _upsert_book_link_from_draft_conn(conn, question_id: str, draft: dict[str, Any]) -> str:
-    """Persist教材 metadata captured by manual, same-book, or PDF entry."""
+    """Persist book metadata captured by manual, same-book, or PDF entry."""
     extra = _draft_extra(draft)
-    if extra.get("source_kind") != "教材":
+    source_code = book_source_code(extra.get("source_kind"))
+    if not source_code:
         return ""
     title = str(extra.get("book_title") or draft.get("source_label") or extra.get("detected_source") or "").strip()
     if not title:
@@ -2157,24 +2179,18 @@ def _upsert_book_link_from_draft_conn(conn, question_id: str, draft: dict[str, A
     grade = str(extra.get("book_grade") or "").strip()
     volume = str(extra.get("book_volume") or extra.get("year_or_volume") or "").strip()
     curriculum = str(extra.get("book_curriculum_version") or "").strip()
-    book = conn.execute(
-        """
-        SELECT book_id FROM book
-        WHERE title = ? AND publisher = ? AND edition = ? AND grade = ?
-          AND volume = ? AND curriculum_version = ?
-        """,
-        (title, publisher, edition, grade, volume, curriculum),
-    ).fetchone()
+    book = find_book_by_identity(conn, title, publisher, edition, grade, volume, curriculum, source_code)
     if book:
         book_id = str(book["book_id"])
     else:
-        book_id = stable_id("B", title, publisher, edition, grade, volume, curriculum)
+        identity = (title, publisher, edition, grade, volume, curriculum)
+        book_id = stable_id("B", *identity) if source_code == "JC" else stable_id("B", *identity, source_code)
         conn.execute(
             """
-            INSERT INTO book(book_id, title, publisher, edition, grade, volume, curriculum_version, description)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO book(book_id, title, publisher, edition, grade, volume, curriculum_version, description, source_code)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (book_id, title, publisher, edition, grade, volume, curriculum, str(extra.get("book_description") or "")),
+            (book_id, *identity, str(extra.get("book_description") or ""), source_code),
         )
     section_title = str(extra.get("book_section_title") or "").strip()
     section_id = ""
@@ -2520,6 +2536,7 @@ def commit_draft_to_question(
                 before, after = _update_question_from_draft_conn(conn, question_id, draft)
                 question_for_meta = _draft_preview_question(question_id, draft, base=after)
             elif proposed_action == "insert":
+                _guard_new_paper_position(conn, draft)
                 question_id = _next_question_id_from_conn(conn)
                 question_for_meta = _draft_preview_question(question_id, draft)
                 _insert_question_from_draft_conn(conn, question_for_meta)
@@ -2636,6 +2653,7 @@ def _commit_draft_to_question_conn(
         before, after = _update_question_from_draft_conn(conn, question_id, draft)
         question_for_meta = _draft_preview_question(question_id, draft, base=after)
     elif proposed_action == "insert":
+        _guard_new_paper_position(conn, draft)
         question_id = _next_question_id_from_conn(conn)
         question_for_meta = _draft_preview_question(question_id, draft)
         _insert_question_from_draft_conn(conn, question_for_meta)

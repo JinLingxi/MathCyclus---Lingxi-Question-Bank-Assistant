@@ -104,8 +104,15 @@ def existing_database_connection(path: str | os.PathLike[str] | None = None) -> 
 
 
 @contextmanager
-def readonly_database_connection(path: str | os.PathLike[str] | None = None) -> Iterator[sqlite3.Connection]:
-    """Context manager for read-only queries against an existing SQLite database."""
+def readonly_database_connection(
+    path: str | os.PathLike[str] | None = None,
+    *,
+    connection: sqlite3.Connection | None = None,
+) -> Iterator[sqlite3.Connection]:
+    """Open a read-only connection or borrow the caller's existing snapshot."""
+    if connection is not None:
+        yield connection
+        return
     conn = connect_existing_database(path, readonly=True)
     try:
         yield conn

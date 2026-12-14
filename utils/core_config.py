@@ -32,4 +32,20 @@ SUBJECTS = [
     "数列", "导数", "线性规划", "数论", "命题与逻辑", "流程框图", "未分类"
 ]
 
-PAPER_TYPES = {"G": "高考题", "M": "模拟题", "W": "外国题", "XK": "学考题", "XS": "线上联考", "QJ": "强基计划题", "JS": "竞赛题", "WK": "挖空题"}
+PAPER_TYPES = {"G": "高考题", "M": "模拟题", "W": "外国题", "XK": "学考题", "XS": "线上联考", "QJ": "强基计划题", "JS": "竞赛题", "JY": "讲义", "WK": "挖空题"}
+BOOK_SOURCE_CODES = {"JC": "教材", "JF": "教辅"}
+SOURCE_KIND_OPTIONS = ("试卷", *BOOK_SOURCE_CODES.values(), "专题", "未标记来源", "其他")
+
+
+def book_source_code(value: str) -> str:
+    text = str(value or "").strip()
+    if text.upper() in BOOK_SOURCE_CODES:
+        return text.upper()
+    return next(
+        (code for code, label in BOOK_SOURCE_CODES.items() if label == text), "",
+    )
+
+
+def format_source_kind(value: str) -> str:
+    code = book_source_code(value)
+    return f"{BOOK_SOURCE_CODES[code]}（{code}）" if code else value

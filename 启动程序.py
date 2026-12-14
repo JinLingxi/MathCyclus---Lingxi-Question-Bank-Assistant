@@ -1,98 +1,89 @@
+"""Launch MathCyclus with the project's virtual environment."""
+
+from __future__ import annotations
+
+import argparse
 import os
-import sys
+import shutil
 import subprocess
-import time
-import platform
+import sys
+from pathlib import Path
 
-def kill_existing_streamlit():
-    """精确终止当前题库应用对应的 Streamlit 进程"""
-    print("正在检查并清理残留的题库进程...")
+
+ROOT = Path(__file__).resolve().parent
+VENV = ROOT / ".venv"
+VENV_PYTHON = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def bootstrap_python() -> list[str]:
+    if os.name == "nt" and (launcher := shutil.which("py")):
+        for version in ("3.12", "3.11", "3.10"):
+            command = [launcher, f"-{version}"]
+            probe = [*command, "-c", "import sys; sys.exit(0 if sys.maxsize > 2**32 else 1)"]
+            if subprocess.run(probe, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                return command
+    if sys.implementation.name == "cpython" and (3, 10) <= sys.version_info[:2] <= (3, 12) and sys.maxsize > 2**32:
+        return [sys.executable]
+    raise RuntimeError("请先安装 64 位 CPython 3.10、3.11 或 3.12。")
+
+
+def main(argv=None, *, server_runner: Path | None = None, migration_args=("--apply",)) -> int:
+    parser = argparse.ArgumentParser(description="启动 MathCyclus 高中数学题库。")
+    parser.add_argument("--repair", action="store_true", help="重新安装锁定的依赖。")
+    parser.add_argument("--port", type=int, default=8501, help="服务端口，默认 8501。")
+    parser.add_argument("--headless", action="store_true", help="启动时不自动打开浏览器。")
+    parser.add_argument("--address", help="指定服务监听地址。")
+    parser.add_argument("--file-watcher", choices=("auto", "none"), default="none",
+                        help="默认关闭源码监听，开发时可用 --file-watcher auto 开启。")
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--check", action="store_true", help="只读快速检查题库并退出。")
+    checks.add_argument("--check-full", action="store_true", help="只读检查数据库和附件并退出。")
+    args = parser.parse_args(argv)
+    if args.check or args.check_full:
+        if args.repair:
+            parser.error("只读检查不能与 --repair 一起使用。")
+        interpreter = str(VENV_PYTHON) if VENV_PYTHON.is_file() else sys.executable
+        command = [interpreter, "-B", "scripts/check_bank_health.py"]
+        if args.check_full:
+            command.append("--full")
+        return subprocess.run(command, cwd=ROOT).returncode
+    if not 1 <= args.port <= 65535:
+        parser.error("端口必须在 1 到 65535 之间。")
+
     try:
-        # 获取当前应用的唯一标识（脚本名）
-        target_script = "question_bank_app.py"
-        
-        if platform.system() == "Windows":
-            # 使用 wmic 精确查找包含 target_script 的 python 或 streamlit 进程
-            find_cmd = f'wmic process where "name like \'%python%\' and commandline like \'%{target_script}%\'" get processid'
-            result = subprocess.run(find_cmd, shell=True, capture_output=True, text=True)
-            
-            pids = []
-            for line in result.stdout.strip().split('\n')[1:]: # 跳过表头根据
-                pid_str = line.strip()
-                if pid_str.isdigit():
-                    pids.append(pid_str)
-            
-            current_pid = str(os.getpid())
-            killed_count = 0
-            for pid in pids:
-                if pid != current_pid: # 不要杀掉当前的启动脚本本身
-                    print(f"找到残留题库进程 (PID: {pid})，正在终止...")
-                    subprocess.run(['taskkill', '/F', '/PID', pid, '/T'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    killed_count += 1
-            
-            if killed_count == 0:
-                print("未发现残留进程，环境干净。")
-        else:
-            # 对于 Linux/Mac
-            subprocess.run(['pkill', '-f', f'streamlit.*{target_script}'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception as e:
-        print(f"清理进程时出现警告 (可忽略): {e}")
+        if not VENV_PYTHON.is_file():
+            print("正在创建题库虚拟环境…", flush=True)
+            subprocess.run([*bootstrap_python(), "-m", "venv", str(VENV)], cwd=ROOT, check=True)
 
-def main():
-    # 设置控制台标题 (仅 Windows)
-    if os.name == 'nt':
-        os.system('title 高中数学题库管理助手')
-    
-    # 切换到脚本所在目录
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    os.chdir(base_dir)
+        interpreter = str(VENV_PYTHON)
+        dependencies = [interpreter, "scripts/ensure_local_dependencies.py", "requirements.txt"]
+        if args.repair:
+            dependencies.append("--repair")
 
-    print("========================================================")
-    print("          高中数学题库管理助手 (Math Question Bank)")
-    print("========================================================")
-    print()
-    print("[1/3] 正在初始化环境...")
-    
-    # 精确终止当前题库的旧进程
-    kill_existing_streamlit()
-    
-    print("[2/3] 启动 Streamlit 服务...")
-    print()
-    print("浏览器即将自动打开...")
-    print("如需关闭程序，请直接关闭此命令行窗口 (Ctrl+C)。")
-    print()
+        print("正在检查题库依赖…", flush=True)
+        subprocess.run(dependencies, cwd=ROOT, check=True)
+        print("正在准备本地目录和数据库…", flush=True)
+        subprocess.run([interpreter, "scripts/init_local_workspace.py", "--skip-gitignore-check"], cwd=ROOT, check=True)
+        subprocess.run([interpreter, "scripts/migrate_schema.py", *migration_args], cwd=ROOT, check=True)
 
-    # 构建启动命令
-    # 优先尝试直接运行 streamlit
-    cmd = ["streamlit", "run", "question_bank_app.py"]
-    
-    try:
-        # 使用 subprocess 启动，并在当前环境运行
-        # shell=True 在 Windows 上可以避免一些路径问题，但这里主要依靠 PATH
-        subprocess.run(cmd, check=True, shell=(os.name == 'nt'))
-    except subprocess.CalledProcessError:
-        print()
-        print("尝试使用 python -m streamlit 启动...")
-        try:
-            cmd = [sys.executable, "-m", "streamlit", "run", "question_bank_app.py"]
-            subprocess.run(cmd, check=True, shell=(os.name == 'nt'))
-        except subprocess.CalledProcessError:
-            print()
-            print("[错误] 启动失败。")
-            print("请确认已安装 streamlit (pip install streamlit)")
-            input("按回车键退出...")
-    except FileNotFoundError:
-        print()
-        print("未找到 streamlit 命令，尝试使用 python -m 方式...")
-        try:
-            cmd = [sys.executable, "-m", "streamlit", "run", "question_bank_app.py"]
-            subprocess.run(cmd, check=True, shell=(os.name == 'nt'))
-        except Exception as e:
-            print()
-            print(f"[错误] 启动失败: {e}")
-            input("按回车键退出...")
+        command = [interpreter, str(server_runner)] if server_runner else [interpreter, "-m", "streamlit"]
+        command.extend(("run", "question_bank_app.py", f"--server.port={args.port}",
+                        f"--server.headless={'true' if args.headless else 'false'}"))
+        if args.address:
+            command.append(f"--server.address={args.address}")
+        if args.file_watcher:
+            command.append(f"--server.fileWatcherType={args.file_watcher}")
+        print(f"正在启动 MathCyclus，端口 {args.port}。", flush=True)
+        return subprocess.run(command, cwd=ROOT).returncode
+    except subprocess.CalledProcessError as exc:
+        print(f"启动准备失败，退出码 {exc.returncode}。请查看上方错误。", file=sys.stderr)
+        return exc.returncode
+    except (OSError, RuntimeError) as exc:
+        print(f"无法启动题库。{exc}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
-        print("\n程序已关闭。")
+        return 0
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

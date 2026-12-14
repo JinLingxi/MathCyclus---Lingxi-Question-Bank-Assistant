@@ -1,7 +1,6 @@
 // Read-only navigation check against a separately running local app.
 const fs = require('node:fs'), path = require('node:path');
-const links = 'C:/Users/pc/AppData/Local/ms-playwright/.links';
-const {chromium} = require(fs.readFileSync(path.join(links, fs.readdirSync(links)[0]), 'utf8').trim());
+const { chromium } = require('./browser_test_runtime.cjs');
 (async () => {
   const browser = await chromium.launch({headless:true, executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});
   const output = path.resolve('reports/navigation_profile');
@@ -18,8 +17,12 @@ const {chromium} = require(fs.readFileSync(path.join(links, fs.readdirSync(links
     const results = [];
     for (const label of ['项目介绍', '规范说明', '工具箱', '全局浏览', '项目介绍', '规范说明', '工具箱']) {
       const started = Date.now();
-      await sidebar.getByText(label, {exact:false}).first().click();
-      const headings = {项目介绍:'项目体系介绍', 规范说明:'规范', 工具箱:'工具箱', 全局浏览:'全局浏览'};
+      if (label === '规范说明') {
+        await page.getByRole('button', {name:label, exact:true}).click();
+      } else {
+        await sidebar.getByText(label, {exact:false}).first().click();
+      }
+      const headings = {项目介绍:'项目介绍', 规范说明:'题库规范说明', 工具箱:'工具箱', 全局浏览:'全局浏览'};
       await page.locator('h1,h2,h3').filter({hasText:headings[label]}).first().waitFor({timeout:60000});
       results.push({label, visibleMs:Date.now()-started});
       await page.waitForTimeout(1500);

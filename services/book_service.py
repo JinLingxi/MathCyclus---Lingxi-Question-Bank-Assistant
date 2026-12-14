@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 from dataclasses import dataclass
 from typing import Any
 
@@ -210,7 +212,9 @@ def count_book_questions(db_path: str | None, book_id: str, section_id: str = ""
         )
 
 
-def list_question_book_links(db_path: str | None, question_id: str) -> list[dict]:
+def list_question_book_links(
+    db_path: str | None, question_id: str, *, _connection: sqlite3.Connection | None = None,
+) -> list[dict]:
     """Return all book appearances for one question."""
     sql = """
         SELECT
@@ -220,6 +224,7 @@ def list_question_book_links(db_path: str | None, question_id: str) -> list[dict
             b.edition,
             b.grade,
             b.volume,
+            b.source_code,
             s.section_id,
             s.title AS section_title,
             beq.book_exercise_question_id,
@@ -235,6 +240,6 @@ def list_question_book_links(db_path: str | None, question_id: str) -> list[dict
         WHERE beq.question_id = ?
         ORDER BY b.title, s.sort_order, beq.display_order
     """
-    with readonly_database_connection(db_path) as conn:
+    with readonly_database_connection(db_path, connection=_connection) as conn:
         rows = conn.execute(sql, (question_id,)).fetchall()
     return [dict(row) for row in rows]

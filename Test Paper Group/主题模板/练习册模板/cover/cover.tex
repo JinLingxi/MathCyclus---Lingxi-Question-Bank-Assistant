@@ -1,0 +1,307 @@
+\documentclass[a4paper]{article}
+\usepackage{amsmath}
+\usepackage{ctex}
+\usepackage{tikz}
+\usetikzlibrary{calc,intersections,decorations.text,shadings,3d,positioning,patterns,decorations.pathreplacing,angles,quotes}
+\definecolor{c1}{RGB}{62,97,127}
+\definecolor{c2}{RGB}{104,182,182}
+\definecolor{c3}{RGB}{107,190,190}
+\definecolor{c4}{RGB}{100,172,174}
+\definecolor{c5}{RGB}{95,162,162}
+\definecolor{c6}{RGB}{235,242,252}
+\definecolor{lavender}{HTML}{9970EA}
+\usepackage{hyperref}
+\newcommand{\zhongsong}{\CJKfontspec{STZhongsong}}%华文中宋
+\newcommand{\xinwei}{\CJKfontspec{STXinwei}}%华文新魏
+\usepackage{lmodern}
+\begin{document}
+\thispagestyle{empty}
+\begin{tikzpicture}[remember picture,overlay,font=\sffamily\bfseries]
+  \fill[opacity=0.2,c6!50](current page.south east)rectangle (current page.north west);%遮住页码
+%===================网格线==============================
+\draw[help lines,step=0.8cm,opacity=0.15,color=red!30!purple!40](current page.south east)grid(current page.north west);
+% 三角函数和角公式
+  \begin{scope}[shift={(current page.north west)}, xshift=1.95cm, yshift=-6.95cm, scale=.73, transform shape]
+    \coordinate (A) at (0,0);
+    \coordinate (B) at (6.25,0);
+    \coordinate (D) at (0,8.25);
+    \coordinate (C) at (6.25,8.25);
+    \coordinate (N) at (3.45,8.25);
+    \coordinate (M) at (6.25,4.15);
+    \coordinate (P) at ($(A)!0.38!(N)$);
+
+    \draw[lavender, line width=1.05pt] (A) -- (B) -- (C) -- (D) -- cycle;
+    \draw[lavender, line width=1.05pt] (A) -- (N) -- (M) -- (A);
+    \draw[lavender, line width=1.05pt] (N) -- (M);
+
+    \filldraw[fill=lavender!18!white, draw=lavender, line width=0.85pt] (P) circle (0.60);
+    \node[text=lavender, font=\Large\bfseries] at (P) {$1$};
+
+    \pic[draw=lavender, line width=0.7pt, angle radius=5.5mm] {right angle = A--D--C};
+    \pic[draw=lavender, line width=0.7pt, angle radius=5.5mm] {right angle = D--C--B};
+    \pic[draw=lavender, line width=0.7pt, angle radius=5.5mm] {right angle = C--B--A};
+    \pic[draw=lavender, line width=0.7pt, angle radius=4.3mm] {right angle = N--M--A};
+
+    \draw[lavender, line width=0.8pt, opacity=0.85] (A) ++(0.90,0) arc (0:34:0.90);
+    \draw[lavender!75!white, line width=0.8pt, opacity=0.85] (A) ++(0.90,0) arc (0:67:0.90);
+    \node[text=lavender, font=\Large] at ($(A)+(1.55,0.45)$) {$\alpha$};
+    \node[text=lavender, font=\Large] at ($(A)+(0.85,1.05)$) {$\beta$};
+
+    \draw[lavender!80!white, line width=0.8pt, opacity=0.8] (N) ++(-1.10,0) arc (180:246:1.10);
+    \node[text=lavender, font=\Large] at ($(N)+(-1.95,-0.90)$) {$\alpha+\beta$};
+
+    \draw[lavender, line width=0.8pt, opacity=0.85] (M) ++(0,0.92) arc (90:121:0.92);
+    \node[text=lavender, font=\Large] at ($(M)+(-0.35,1.25)$) {$\alpha$};
+
+    \node[text=lavender, font=\large, anchor=south] at ($(D)!0.5!(N)+(0,0.18)$) {$\cos(\alpha+\beta)$};
+    \node[text=lavender, font=\large, anchor=south] at ($(N)!0.5!(C)+(0.1,0.18)$) {$\sin\alpha\sin\beta$};
+
+    \node[text=lavender, font=\large, rotate=90] at ($(D)!0.5!(A)+(-0.55,0)$) {$\sin(\alpha+\beta)$};
+    \node[text=lavender, font=\large, rotate=90] at ($(C)!0.5!(M)+(0.55,0)$) {$\cos\alpha\sin\beta$};
+    \node[text=lavender, font=\large, rotate=90] at ($(M)!0.5!(B)+(0.55,0)$) {$\sin\alpha\cos\beta$};
+    \node[text=lavender, font=\large, anchor=north] at ($(A)!0.5!(B)+(0,-0.20)$) {$\cos\alpha\cos\beta$};
+    \node[text=lavender, font=\large, rotate=34, anchor=south] at ($(A)!0.5!(M)+(0.15,0.15)$) {$\cos\beta$};
+    \node[text=lavender, font=\large, rotate=-56, anchor=south] at ($(N)!0.5!(M)+(-0.12,0.12)$) {$\sin\beta$};
+
+    \node[text=lavender, font=\Large, anchor=south west] at ($(D)+(-0.70,0.15)$) {$D$};
+    \node[text=lavender, font=\Large, anchor=south east] at ($(C)+(0.70,0.15)$) {$C$};
+    \node[text=lavender, font=\Large, anchor=north west] at ($(A)+(-0.70,-0.10)$) {$A$};
+    \node[text=lavender, font=\Large, anchor=north east] at ($(B)+(0.70,-0.10)$) {$B$};
+    \node[text=lavender, font=\Large, anchor=south] at ($(N)+(0,0.02)$) {$N$};
+    \node[text=lavender, font=\Large, anchor=west] at ($(M)+(0.16,0)$) {$M$};
+
+  \end{scope}
+% 紫鸢尾
+\begin{scope}[shift={(current page.north east)},xshift=-6.56cm,yshift=-7.84cm,scale=.82,
+  line join=round,line cap=round,draw=lavender]
+  \definecolor{violetInk}{HTML}{7546CD}
+  \definecolor{pollen}{HTML}{FFB631}
+  \foreach \r in {1,2,3,4,5} \draw[lavender!17,thin] (0,0) circle (\r);
+  \foreach \a in {30,90,150} \draw[lavender!23,densely dashed,thin] (\a:5.5)--(\a+180:5.5);
+  \tikzset{rim/.style={fill=lavender!9,line width=1.65pt},
+    fold/.style={fill=lavender!21,draw=lavender!68,dashed,line width=.86pt},
+    vein/.style={draw=lavender!76,line width=.68pt}}
+  % 弯茎与两片披针形叶
+  \def\stalk{(0,0)..controls(.32,-3.55)and(2.17,-5.79)..(1.34,-8.78)}
+  \draw[lavender!90!violetInk,line width=4.2pt] \stalk;
+  \draw[lavender!28,line width=2.35pt] \stalk;
+  \def\leafblade{(0,0)..controls(1.24,2.22)and(3.68,1.52)..(6,1.04)
+    ..controls(3.86,.62)and(2.23,-1.84)..(0,0)--cycle}
+  \def\leafrib{(0,0)..controls(2.02,.35)and(3.76,1.03)..(6,1.04)}
+  \newcommand{\irisleaf}{%
+    \path[fill=lavender!13] \leafblade;
+    \begin{scope}
+      \clip \leafblade;
+      \fill[lavender!30] \leafrib --(6,-2)--(0,-2)--cycle;
+
+      \foreach \t in {.09,.19,.29,.39,.49,.59,.69,.79,.89}{
+        \path \leafrib coordinate[pos=\t] (rib);
+        \draw[lavender!76,line width=.42pt] (rib)
+          ..controls +(.64,.31) and +(-.24,-.68)..++(1.42,1.63);
+        \draw[lavender!76,line width=.42pt] (rib)
+          ..controls +(.41,-.08) and +(-.15,.68)..++(1.05,-1.65);}
+    \end{scope}
+    \draw[lavender,line width=.92pt] \leafrib;
+    \draw[lavender,line width=1.4pt] \leafblade;}
+  \begin{scope}[shift={(1.45,-5.92)},rotate=8,scale=.97]
+    \irisleaf
+  \end{scope}
+  \begin{scope}[shift={(1.55,-7.13)},xscale=-.96,yscale=.93,rotate=-4]
+    \irisleaf
+  \end{scope}
+  % 花头微向左偏，前瓣略向左转
+  \begin{scope}[rotate=11]
+
+  % 两侧直立花瓣
+  \foreach \s in {-1,1}{
+    \begin{scope}[xscale={\s*(1+.075*\s)},rotate=-13]
+    \def\wing{(0,0) .. controls (.66,2.45) and (1.02,4.06) .. (2.32,4.27)
+      .. controls (2.8,4.35) and (2.56,3.84) .. (3.15,3.83)
+      .. controls (3.98,3.8) and (3.18,3.05) .. (3.44,2.73)
+      .. controls (3.97,1.93) and (1.38,.92) .. (0,0) -- cycle}
+    \path[draw,rim] \wing;
+    \path[fold,scale=.84] \wing;
+    \fill[lavender!40,scale=.63] \wing;
+    \draw[vein] (0,0)..controls(1.7,1.83)and(1.42,3)..(3.15,3.83);
+    \draw[vein] (0,0)..controls(1.52,2.22)and(1.26,3.51)..(2.32,4.27);
+    \end{scope}}
+  % 中瓣
+  \def\crown{(0,0)..controls(-.24,1.42)and(-1.64,2.82)..(-1.25,4.12)
+    ..controls(-1.04,4.95)and(-.69,4.46)..(-.4,4.98)
+    ..controls(-.06,5.56)and(.32,5.26)..(.57,4.94)
+    ..controls(.83,4.63)and(1.36,4.98)..(1.39,4.04)
+    ..controls(1.42,2.45)and(.23,1.51)..(0,0)--cycle}
+  \path[draw,rim] \crown;
+  \path[fold,scale=.84] \crown;
+  \fill[lavender!40,scale=.66] \crown;
+  \fill[lavender!68,scale=.42] \crown;
+  \draw[vein] (0,0)..controls(0,2)and(-.49,3.75)..(.16,5.26);
+  \foreach \s in {-1,1}{
+    \begin{scope}[xscale=\s]
+    \draw[vein] (0,0)..controls(.03,1.98)and(1.14,3.39)..(.82,4.39);
+    % 向外翻卷的垂瓣
+    \begin{scope}[rotate={-8-2*\s}]
+    \def\fall{(0,0)..controls(2.15,2.57)and(5.05,1.47)..(5.47,-.38)
+      ..controls(5.72,-1.49)and(5.05,-.93)..(4.81,-1.6)
+      ..controls(4.46,-2.55)and(4.02,-1.68)..(3.58,-2.11)
+      ..controls(2.32,-3.18)and(2.33,-.17)..(0,0)--cycle}
+    \path[draw,rim,fill=lavender!22] \fall;
+    \path[fold,scale=.85,fill=lavender!36] \fall;
+    \fill[lavender!56,scale=.66] \fall;
+    \draw[vein] (0,0)..controls(2.96,1.51)and(4.44,.64)..(5.47,-.38);
+    \draw[vein] (0,0)..controls(3.1,.79)and(4.16,-.1)..(4.81,-1.6);
+    \draw[vein] (0,0)..controls(2.03,.28)and(3.46,-.48)..(3.58,-2.11);
+    \fill[white] (0,0)..controls(1.1,.78)and(2.42,.84)..(3.44,.21)
+      ..controls(2.12,.45)and(2.01,-.47)..(0,0);
+    \fill[pollen] (0,0)..controls(1,.6)and(2.04,.57)..(2.95,.28)
+      ..controls(2.02,.35)and(1.12,-.12)..(0,0);
+    \end{scope}
+    \end{scope}}
+  \begin{scope}[rotate=-1,xslant=.08]
+  % 正面垂瓣
+  \def\lip{(0,0)..controls(-.78,-.24)and(-.53,-1.43)..(-1.65,-2.2)
+    ..controls(-2.24,-2.67)and(-2.67,-3.69)..(-1.96,-3.82)
+    ..controls(-1.45,-3.92)and(-1.82,-4.95)..(-.89,-4.64)
+    ..controls(-.43,-4.48)and(-.39,-5.03)..(0,-5.03)
+    ..controls(.39,-5.03)and(.43,-4.48)..(.89,-4.64)
+    ..controls(1.82,-4.95)and(1.45,-3.92)..(1.96,-3.82)
+    ..controls(2.67,-3.69)and(2.24,-2.67)..(1.65,-2.2)
+    ..controls(.53,-1.43)and(.78,-.24)..(0,0)--cycle}
+  \path[draw,rim,fill=lavender!24] \lip;
+  \path[fold,scale=.86,fill=lavender!39] \lip;
+  \fill[lavender!58,scale=.69] \lip;
+  \fill[lavender!84,scale=.49] \lip;
+  \foreach \s in {-1,1}{
+    \draw[vein,xscale=\s] (0,0)..controls(.84,-2.63)and(1.82,-2.32)..(1.96,-3.82);
+    \draw[vein,xscale=\s] (0,0)..controls(.19,-2.48)and(1.13,-3.04)..(.89,-4.64);}
+  \draw[vein] (0,0)--(0,-5.03);
+  \fill[white] (0,0)..controls(-.6,-.89)and(-.48,-1.96)..(0,-2.96)
+    ..controls(.48,-1.96)and(.6,-.89)..(0,0);
+  \fill[pollen] (0,0)..controls(-.35,-.86)and(-.2,-1.85)..(0,-2.49)
+    ..controls(.2,-1.85)and(.35,-.86)..(0,0);
+  \end{scope}
+  % 花心与内侧褶瓣
+  \foreach \s in {-1,1}{
+    \begin{scope}[xscale=\s]
+      \filldraw[draw=lavender,fill=lavender!24,line width=.85pt]
+        (0,0)..controls(.14,.67)and(.18,1.82)..(1.1,2.06)
+        ..controls(.97,1.63)and(1.42,1.68)..(1.48,1.52)
+        ..controls(.89,1.4)and(1.04,.38)..(0,0);
+      \fill[violetInk!54] (0,0)..controls(.08,.68)and(.47,1.51)..(1.1,2.06)
+        ..controls(.48,1.18)and(.91,.55)..(0,0);
+      \draw[white,line width=1.2pt] (0,.08)..controls(.15,.64)and(.23,1.01)..(.51,1.3);
+      \fill[pollen,rotate around={-30:(.51,1.3)}] (.51,1.3) ellipse (.082 and .19);
+    \end{scope}}
+  \fill[white] (0,0)..controls(-.23,.54)and(-.24,1.14)..(0,1.76)
+    ..controls(.24,1.14)and(.23,.54)..(0,0);
+  \fill[pollen] (0,.09)..controls(-.08,.74)and(-.16,1.12)..(0,1.62)
+    ..controls(.16,1.12)and(.08,.74)..(0,.09);
+  \foreach \s in {-1,1}{
+    \filldraw[xscale=\s,draw=violetInk,fill=lavender!72] (0,0)
+    ..controls(.32,.17)and(.69,1.12)..(1.7,1.15)
+    ..controls(1.19,.62)and(.95,-.06)..(0,0);}
+\end{scope}
+\end{scope}
+% 拾数标志
+\node[anchor=north east,inner sep=0pt] at ([xshift=-.4cm,yshift=1.65cm]current page.north east)
+    {\includegraphics[width=6.6cm]{shishu.png}};
+% 圆锥曲线：椭圆、双曲线、抛物线
+\begin{scope}[shift={(current page.north west)},xshift=-.025cm,yshift=-9.76cm,xscale=.9024,yscale=.94,
+  draw=lavender!84!black,line width=.72pt,line join=round,line cap=round,
+  hidden/.style={dash pattern=on 1.65pt off 1.45pt,line width=.56pt},
+  cut/.style={draw=lavender!84!black,fill=lavender!24},
+  trace/.style={draw=lavender,line width=1.05pt}]
+  % 圆台底缘，背面用短虚线表示
+  \def\conebase{
+    \draw[hidden] (.82,-2.57) arc[start angle=0,end angle=180,x radius=.82,y radius=.235];
+    \draw (-.82,-2.57) arc[start angle=180,end angle=360,x radius=.82,y radius=.235];}
+  \def\conetop{
+    \draw (-.4,1.25)--(0,0)--(.4,1.25);
+    \draw (0,1.25) ellipse (.4 and .127);}
+  % 斜切单叶，沿截面分开
+  \begin{scope}[xshift=1.78cm]
+    \conetop
+    \draw (0,0)--(-.34,-1.06) (0,0)--(.51,-1.60);
+    \path[cut,shift={(.085,-1.33)},rotate=-32] (0,0) ellipse (.50 and .157);
+    \draw (-.34,-1.52)--(-.82,-2.83) (.51,-2.06)--(.82,-2.83);
+    \path[cut,shift={(.085,-1.79)},rotate=-32] (0,0) ellipse (.50 and .157);
+    \begin{scope}[yshift=-.26cm]\conebase\end{scope}
+    \draw[trace] (0,-4.05) ellipse (.91 and .42);
+  \end{scope}
+  % 同时切过上下两叶，右侧为移开的两块
+  \begin{scope}[xshift=4.26cm]
+    \draw (-.4,1.25)--(0,0)--(.224,.7) (-.82,-2.57)--(0,0)--(.82,-2.57);
+    % 切口上沿是顶面椭圆的一条弦
+    \draw (0,1.25) ++(25:.4 and .127) coordinate (cutBack)
+      arc[start angle=25,end angle=262,x radius=.4,y radius=.127] coordinate (cutFront);
+    \path[cut] (cutFront)--(cutBack)
+      ..controls(.328,1.04)and(.258,.57)..(.123,.57)
+      ..controls(.042,.57)and(-.005,.88)..(cutFront)--cycle;
+    \path[cut] (.03,-2.805) ..controls(.08,-1.86)and(.19,-1.02)..(.38,-1.02)
+      ..controls(.55,-1.02)and(.73,-1.86)..(.82,-2.57)--cycle;
+    \draw[hidden] (.82,-2.57) arc[start angle=0,end angle=180,x radius=.82,y radius=.235];
+    \draw (-.82,-2.57) arc[start angle=180,end angle=272,x radius=.82,y radius=.235];
+    \draw[trace] (-.23,-3.53) ..controls(.55,-3.86)and(.55,-4.24)..(-.23,-4.57);
+    \begin{scope}[xshift=2.05cm]
+      \path[cut] (-.34,1.16)--(.31,1.34) ..controls(.26,.93)and(.1,.61)..(-.06,.61)
+        ..controls(-.19,.61)and(-.26,.88)..(-.34,1.16);
+      \draw (-.34,1.16) ..controls(.02,1.06)and(.41,1.19)..(.31,1.34);
+      \path[cut] (-.42,-2.805) ..controls(-.33,-1.85)and(-.27,-1.02)..(-.1,-1.02)
+        ..controls(.07,-1.02)and(.3,-1.9)..(.41,-2.57)
+        ..controls(.4,-2.73)and(.06,-2.81)..(-.42,-2.805);
+      \draw[hidden] (-.42,-2.805)--(.41,-2.57);
+      \draw[trace] (.23,-3.53) ..controls(-.55,-3.86)and(-.55,-4.24)..(.23,-4.57);
+    \end{scope}
+  \end{scope}
+  % 截平面平行于一条母线
+  \begin{scope}[xshift=8.48cm]
+    \conetop
+    \draw (-.82,-2.57)--(0,0)--(.53,-1.66);
+    \path[cut] (-.24,-2.795) ..controls(.2,-1.16)and(.78,-1.34)..(.58,-2.40)--cycle;
+    \draw[hidden] (.58,-2.40) arc[start angle=45,end angle=180,x radius=.82,y radius=.235];
+    \draw (-.82,-2.57) arc[start angle=180,end angle=253,x radius=.82,y radius=.235];
+    \path[cut] (1.06,-2.795) ..controls(1.5,-1.16)and(1.69,-1.6)..(1.95,-2.57)
+      ..controls(1.94,-2.76)and(1.52,-2.85)..(1.06,-2.795);
+    \draw[hidden] (1.06,-2.795)--(1.95,-2.57);
+    \draw[trace] (.48,-3.38) ..controls(-.64,-3.827)and(-.64,-4.273)..(.48,-4.72);
+  \end{scope}
+\end{scope}
+
+%=================标题信息=========================
+ \node[lavender!90,anchor=west,scale=4,inner sep=0pt,font=\zhongsong] at
+ ([xshift=-10.0cm,yshift=-1.0cm]current page.center) {练习册模板};
+
+\node[lavender!90,anchor=west,scale=2.5,inner sep=0pt,font=\zhongsong] at
+ ([xshift=-9.85cm,yshift=-2.65cm]current page.center) {\fontencoding{T1}\fontfamily{ptm}\bfseries Workbook Template};
+
+\node[text=lavender!90,anchor=west,scale=2.0,inner sep=0pt,font=\zhongsong] at
+ ([xshift=-10.15cm,yshift=-3.75cm]current page.center) {（Version 1.0）};
+
+\draw[ultra thick,lavender!30]([xshift=0.3cm,yshift=-5cm]current page.west)--([xshift=-0.3cm,yshift=-5cm]current page.east);
+
+\node[text=lavender!90,anchor=west,scale=2,inner sep=0pt,font=\heiti] at
+ ([xshift=-9.75cm,yshift=-6cm]current page.center) {槿灵兮};
+
+% 数列的通项与前 n 项和
+\node[opacity=.5,scale=1.8,color=lavender!90] at
+  ([xshift=-5.3cm,yshift=-8cm]current page.center)
+  {$\displaystyle a_n=\begin{cases}
+    a_1, & n=1,\\
+    S_n-S_{n-1}, & n\ge 2.
+  \end{cases}$};
+
+% 条件概率
+\node[opacity=.5,scale=1.8,color=lavender!90] at
+  ([xshift=5.70cm,yshift=-11.0cm]current page.center)
+  {$\begin{gathered}
+    P(B\mid A)=\frac{P(A\cap B)}{P(A)}\\[0.5pt]
+    \scriptstyle (P(A)>0)
+  \end{gathered}$};
+
+%==============出版社信息=============================
+\node[text=lavender!90,scale=2,inner sep=0pt,font=\heiti] at ([yshift=2cm]current page.south){拾数工作室};
+
+\end{tikzpicture}
+
+\end{document}
+% 创作不易，转载请注明出处，谢谢合作！

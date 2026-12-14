@@ -2,8 +2,7 @@ const fs=require('fs'),path=require('path'),assert=require('assert/strict'),cryp
 const {pathToFileURL}=require('url');
 const year=process.argv[2];if(!year)throw Error('year required');
 const root=path.resolve(__dirname,'..'),work=path.join(root,'data/imports','codex_'+year+'_restart');
-const links='C:/Users/pc/AppData/Local/ms-playwright/.links';
-const {chromium}=require(fs.readFileSync(path.join(links,fs.readdirSync(links)[0]),'utf8').trim());
+const { chromium } = require('./browser_test_runtime.cjs');
 (async()=>{
  const browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});
  try{

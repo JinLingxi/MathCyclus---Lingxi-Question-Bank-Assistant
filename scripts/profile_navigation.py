@@ -31,9 +31,11 @@ def main():
     source = source.replace('os.path.dirname(os.path.abspath(__file__))', repr(str(ROOT)))
     app = AppTest.from_string(source, default_timeout=60)
     timings = []
-    routes = ["📘\n项目介绍", "📖\n规范说明", "🛠️\n工具箱", "🔍\n全局浏览\n与编辑", "📘\n项目介绍"]
+    routes = ["📘\n项目介绍", "规范说明", "🛠️\n工具箱", "🔍\n全局浏览\n与编辑", "📘\n项目介绍"]
     for index, route in enumerate(routes):
-        if index:
+        if route == "规范说明":
+            app.button(key="project_intro_section_1").click()
+        elif index:
             app.radio(key="main_sidebar_radio").set_value(route)
         else:
             app.session_state["main_nav_selection"] = route

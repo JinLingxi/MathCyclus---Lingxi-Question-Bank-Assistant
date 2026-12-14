@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 from services.database_service import readonly_database_connection
 
 
-def list_question_knowledge_areas(db_path: str | None, question_id: str) -> list[dict]:
+def list_question_knowledge_areas(
+    db_path: str | None, question_id: str, *, _connection: sqlite3.Connection | None = None,
+) -> list[dict]:
     """Return classification evidence independently of textbook appearances.
 
     is_primary controls the statistics partition, not teaching importance or
     human confirmation. Existing source/confidence are returned without inference.
     """
-    with readonly_database_connection(db_path) as conn:
+    with readonly_database_connection(db_path, connection=_connection) as conn:
         rows = conn.execute(
             """
             SELECT ka.knowledge_area_id, ka.name, ka.parent_id,

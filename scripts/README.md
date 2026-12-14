@@ -6,6 +6,10 @@
 
 ## 推荐入口
 
+源码包的候选文件来自当前工作目录。仓库内预览会同时检查 Git 忽略规则。与单次录题、校订和交付相关的脚本保留在本机，按精确文件名加入本目录的 `.gitignore`。新增通用脚本后，请在没有本地任务材料的副本中测试导入和运行。
+
+浏览器检查脚本需要 Node.js 和 Playwright。共用的 `browser_test_runtime.cjs` 优先采用环境变量 `MATHCYCLUS_PLAYWRIGHT_MODULE` 指定的模块，其次尝试本地安装的 Playwright，再查找当前 Windows 用户的 Playwright 缓存。部分检查脚本使用 Windows 版 Edge。
+
 | 用途 | 入口 | 执行边界 |
 | --- | --- | --- |
 | 工作区体积与重复来源盘点 | audit_workspace_cleanup.py | 只读盘点；不删除业务文件 |

@@ -116,7 +116,7 @@ def build_question_traceback(bundle: dict, *, project_root: str | Path | None = 
     }
     summary_bits = []
     if counts["source"]:
-        summary_bits.append(f"试卷{counts['paper']} / 教材{counts['book']} / 专题{counts['topic']}")
+        summary_bits.append(f"试卷{counts['paper']} / 教材/教辅 {counts['book']} / 专题{counts['topic']}")
     if counts["asset"]:
         summary_bits.append(f"{counts['asset']} 个资源")
     if counts["asset_issue"]:

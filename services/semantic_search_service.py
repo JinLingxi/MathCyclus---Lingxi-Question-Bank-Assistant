@@ -14,10 +14,13 @@ import re
 import sqlite3
 import struct
 import time
+import uuid
 from collections import OrderedDict
 from contextlib import closing
+from threading import Lock
 from typing import Callable, Iterable
 
+from services.database_service import database_change_token
 from utils.core_config import BASE_DIR
 from services.question_similarity_service import SIM_MAIN_THRESHOLD, score_question_pair
 from services.formula_similarity_service import compare_formula_texts
@@ -25,10 +28,13 @@ from services.formula_similarity_service import compare_formula_texts
 
 SEMANTIC_INDEX_PATH = os.path.join(BASE_DIR, "utils", "semantic_index.sqlite3")
 SEMANTIC_INDEX_VERSION = 1
+ACTIVE_EMBEDDINGS = "semantic_embeddings"
+STAGED_EMBEDDINGS = "semantic_staged_embeddings"
 EMBEDDING_BATCH_SIZE = 20
 SEMANTIC_QUERY_CACHE_TTL = 60.0
 SEMANTIC_QUERY_CACHE_MAX_ENTRIES = 128
 _QUERY_CACHE: OrderedDict[tuple, tuple[float, list[dict]]] = OrderedDict()
+_QUERY_CACHE_LOCK = Lock()
 SIMILARITY_WEIGHTS = {
     "gaokao_text": 0.45,
     "semantic": 0.30,
@@ -93,7 +99,8 @@ class SemanticSearchError(RuntimeError):
 
 
 def _clear_query_cache() -> None:
-    _QUERY_CACHE.clear()
+    with _QUERY_CACHE_LOCK:
+        _QUERY_CACHE.clear()
 
 
 def _rows_cache_token(rows: list[dict]) -> str:
@@ -108,40 +115,41 @@ def _rows_cache_token(rows: list[dict]) -> str:
 
 
 def _query_cache_get(key: tuple) -> list[dict] | None:
-    cached = _QUERY_CACHE.get(key)
-    if cached is None:
-        return None
-    created_at, value = cached
-    if time.monotonic() - created_at >= SEMANTIC_QUERY_CACHE_TTL:
-        _QUERY_CACHE.pop(key, None)
-        return None
-    _QUERY_CACHE.move_to_end(key)
-    return value
+    with _QUERY_CACHE_LOCK:
+        cached = _QUERY_CACHE.get(key)
+        if cached is None:
+            return None
+        created_at, value = cached
+        if time.monotonic() - created_at >= SEMANTIC_QUERY_CACHE_TTL:
+            _QUERY_CACHE.pop(key, None)
+            return None
+        _QUERY_CACHE.move_to_end(key)
+        return value
 
 
 def _query_cache_put(key: tuple, value: list[dict]) -> None:
-    _QUERY_CACHE[key] = (time.monotonic(), value)
-    _QUERY_CACHE.move_to_end(key)
-    while len(_QUERY_CACHE) > SEMANTIC_QUERY_CACHE_MAX_ENTRIES:
-        _QUERY_CACHE.popitem(last=False)
+    with _QUERY_CACHE_LOCK:
+        _QUERY_CACHE[key] = (time.monotonic(), value)
+        _QUERY_CACHE.move_to_end(key)
+        while len(_QUERY_CACHE) > SEMANTIC_QUERY_CACHE_MAX_ENTRIES:
+            _QUERY_CACHE.popitem(last=False)
 
 
 def _connect() -> sqlite3.Connection:
     os.makedirs(os.path.dirname(SEMANTIC_INDEX_PATH), exist_ok=True)
     conn = sqlite3.connect(SEMANTIC_INDEX_PATH)
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS semantic_embeddings (
-            relative_path TEXT PRIMARY KEY,
-            question_id TEXT NOT NULL DEFAULT '',
-            fingerprint TEXT NOT NULL,
-            model_name TEXT NOT NULL,
-            dimensions INTEGER NOT NULL,
-            vector BLOB NOT NULL,
-            updated_at REAL NOT NULL
-        )
-        """
-    )
+    for table in (ACTIVE_EMBEDDINGS, STAGED_EMBEDDINGS):
+        conn.execute(f"""
+            CREATE TABLE IF NOT EXISTS {table} (
+                relative_path TEXT PRIMARY KEY,
+                question_id TEXT NOT NULL DEFAULT '',
+                fingerprint TEXT NOT NULL,
+                model_name TEXT NOT NULL,
+                dimensions INTEGER NOT NULL,
+                vector BLOB NOT NULL,
+                updated_at REAL NOT NULL
+            )
+        """)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS semantic_meta (
@@ -163,11 +171,25 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
+def _meta_value(conn: sqlite3.Connection, key: str) -> str:
+    row = conn.execute("SELECT value FROM semantic_meta WHERE key=?", (key,)).fetchone()
+    return row[0] if row else ""
+
+
+def _set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute("INSERT OR REPLACE INTO semantic_meta(key, value) VALUES (?, ?)", (key, value))
+
+
+def _indexed_models(conn: sqlite3.Connection) -> set[str]:
+    return {row[0] for row in conn.execute("SELECT DISTINCT model_name FROM semantic_embeddings")}
+
+
 def embedding_text(row: dict) -> str:
     """Build the searchable text while keeping answers out of the first index."""
+    question_type = row.get("正式题型", row.get("题型", ""))
     parts = [
         f"知识板块：{row.get('知识板块', '') or ''}",
-        f"题型：{row.get('题型', '') or ''}",
+        f"题型：{question_type or ''}",
         f"标签：{row.get('标签', '') or ''}",
         f"题干：{row.get('题干', '') or ''}",
         f"选项：{row.get('选项', '') or ''}",
@@ -209,12 +231,14 @@ def load_sqlite_index_rows(db_path: str | None = None) -> list[dict]:
 def coverage_status(rows: list[dict], model_name: str, *, sync_pending: bool = False) -> dict:
     """Derive missing/changed work from current content, including bulk imports."""
     valid = {index_key(row): row for row in rows if index_key(row) and embedding_text(row).strip()}
-    stored = {}
+    model_name = model_name.strip()
     if os.path.exists(SEMANTIC_INDEX_PATH) or sync_pending:
         with closing(_connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE" if sync_pending else "BEGIN")
+            table = STAGED_EMBEDDINGS if model_name and _meta_value(conn, "staged_model") == model_name else ACTIVE_EMBEDDINGS
             stored = dict(conn.execute(
-                "SELECT relative_path,fingerprint FROM semantic_embeddings WHERE model_name=?",
-                (model_name.strip(),)))
+                f"SELECT relative_path,fingerprint FROM {table} WHERE model_name=?",
+                (model_name,)))
             pending = {key for key, row in valid.items() if stored.get(key) != row_fingerprint(row)}
             if sync_pending:
                 # This is a derived queue; no cross-database writes in an import transaction.
@@ -302,23 +326,64 @@ def request_embeddings(base_url: str, api_key: str, model_name: str, texts: list
 
 def index_status() -> dict:
     if not os.path.exists(SEMANTIC_INDEX_PATH):
-        return {"exists": False, "count": 0, "model_name": "", "updated_at": None}
+        return {"exists": False, "count": 0, "model_name": "", "updated_at": None, "staged_model": ""}
     try:
         with closing(_connect()) as conn:
+            conn.execute("BEGIN")
             count = conn.execute("SELECT COUNT(*) FROM semantic_embeddings").fetchone()[0]
             model = conn.execute("SELECT model_name FROM semantic_embeddings ORDER BY updated_at DESC LIMIT 1").fetchone()
             updated = conn.execute("SELECT MAX(updated_at) FROM semantic_embeddings").fetchone()[0]
-        return {"exists": True, "count": count, "model_name": model[0] if model else "", "updated_at": updated}
+            staged_model = _meta_value(conn, "staged_model")
+        return {"exists": True, "count": count, "model_name": model[0] if model else "",
+                "updated_at": updated, "staged_model": staged_model}
     except sqlite3.Error as exc:
         raise SemanticSearchError(f"读取语义索引失败：{exc}") from exc
 
 
-def _existing_fingerprints(conn: sqlite3.Connection, model_name: str) -> dict[str, tuple[str, int]]:
+def _existing_fingerprints(conn: sqlite3.Connection, table: str, model_name: str) -> dict[str, tuple[str, int]]:
     rows = conn.execute(
-        "SELECT relative_path, fingerprint, dimensions FROM semantic_embeddings WHERE model_name = ?",
+        f"SELECT relative_path, fingerprint, dimensions FROM {table} WHERE model_name = ?",
         (model_name,),
     ).fetchall()
     return {row[0]: (row[1], row[2]) for row in rows}
+
+
+def _begin_build_write(conn: sqlite3.Connection, build_id: str) -> None:
+    conn.execute("BEGIN IMMEDIATE")
+    if _meta_value(conn, "build_id") != build_id:
+        raise SemanticSearchError("已开始另一项语义索引更新，请重新检查当前进度。")
+
+
+def _embedding_records(batch, vectors, model_name, expected_dimensions):
+    if len(vectors) != len(batch):
+        raise SemanticSearchError("embedding API 返回数量与输入不一致")
+    records = []
+    now = time.time()
+    for row, vector in zip(batch, vectors):
+        blob, dimensions = _pack_vector(vector)
+        if expected_dimensions is None:
+            expected_dimensions = dimensions
+        elif dimensions != expected_dimensions:
+            raise SemanticSearchError("embedding 返回的向量维度不一致，请强制重建索引")
+        question_id = str(row.get("SQLite题目ID") or row.get("题目ID") or "")
+        records.append((index_key(row), question_id, row_fingerprint(row), model_name, dimensions, blob, now))
+    return records, expected_dimensions
+
+
+def _save_embeddings(conn: sqlite3.Connection, table: str, records: list[tuple]) -> None:
+    conn.executemany(f"""
+        INSERT INTO {table} (relative_path, question_id, fingerprint, model_name, dimensions, vector, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(relative_path) DO UPDATE SET
+            question_id = excluded.question_id,
+            fingerprint = excluded.fingerprint,
+            model_name = excluded.model_name,
+            dimensions = excluded.dimensions,
+            vector = excluded.vector,
+            updated_at = excluded.updated_at
+    """, records)
+    if table == ACTIVE_EMBEDDINGS:
+        conn.executemany("DELETE FROM semantic_pending WHERE relative_path=?", [(record[0],) for record in records])
 
 
 def build_index(
@@ -336,14 +401,28 @@ def build_index(
     model_name = model_name.strip()
     valid_rows = list({index_key(row): row for row in rows
                        if index_key(row) and embedding_text(row).strip()}.values())
-    _clear_query_cache()
+    current_paths = {index_key(row) for row in valid_rows}
+    build_id = uuid.uuid4().hex
     with closing(_connect()) as conn:
-        existing = {} if force else _existing_fingerprints(conn, model_name)
-        existing_dimensions = {dimensions for _, dimensions in existing.values()}
-        if len(existing_dimensions) > 1:
-            raise SemanticSearchError("语义索引中的向量维度不一致，请强制重建索引")
-        expected_dimensions = next(iter(existing_dimensions), None)
-        current_paths = {index_key(row) for row in valid_rows}
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            indexed_models = _indexed_models(conn)
+            staged_model = _meta_value(conn, "staged_model")
+            staging = bool(indexed_models - {model_name} or (force and indexed_models) or staged_model == model_name)
+            table = STAGED_EMBEDDINGS if staging else ACTIVE_EMBEDDINGS
+            if staging and (force or staged_model != model_name):
+                conn.execute("DELETE FROM semantic_staged_embeddings")
+                _set_meta(conn, "staged_model", model_name)
+                if not force:
+                    # Reuse progress from an interrupted swap made by the old version.
+                    conn.execute("""INSERT INTO semantic_staged_embeddings
+                                    SELECT * FROM semantic_embeddings WHERE model_name=?""", (model_name,))
+            existing = {} if force else _existing_fingerprints(conn, table, model_name)
+            existing_dimensions = {dimensions for _, dimensions in existing.values()}
+            if len(existing_dimensions) > 1:
+                raise SemanticSearchError("语义索引中的向量维度不一致，请强制重建索引")
+            expected_dimensions = next(iter(existing_dimensions), None)
+            _set_meta(conn, "build_id", build_id)
 
         pending = [
             row for row in valid_rows
@@ -357,47 +436,31 @@ def build_index(
         for offset in range(0, total, EMBEDDING_BATCH_SIZE):
             batch = pending[offset : offset + EMBEDDING_BATCH_SIZE]
             vectors = request_embeddings(base_url, api_key, model_name, [embedding_text(row) for row in batch])
-            now = time.time()
-            for row, vector in zip(batch, vectors):
-                blob, dimensions = _pack_vector(vector)
-                if expected_dimensions is None:
-                    expected_dimensions = dimensions
-                elif dimensions != expected_dimensions:
-                    raise SemanticSearchError("embedding 返回的向量维度不一致，请强制重建索引")
-                relative_path = index_key(row)
-                conn.execute(
-                    """
-                    INSERT INTO semantic_embeddings
-                        (relative_path, question_id, fingerprint, model_name, dimensions, vector, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(relative_path) DO UPDATE SET
-                        question_id = excluded.question_id,
-                        fingerprint = excluded.fingerprint,
-                        model_name = excluded.model_name,
-                        dimensions = excluded.dimensions,
-                        vector = excluded.vector,
-                        updated_at = excluded.updated_at
-                    """,
-                    (relative_path, str(row.get("SQLite题目ID") or row.get("题目ID") or ""), row_fingerprint(row), model_name, dimensions, blob, now),
-                )
-                conn.execute("DELETE FROM semantic_pending WHERE relative_path=?", (relative_path,))
-            # Release the SQLite write lock before the next network request.
-            conn.commit()
-            _clear_query_cache()
+            records, expected_dimensions = _embedding_records(batch, vectors, model_name, expected_dimensions)
+            with conn:
+                _begin_build_write(conn, build_id)
+                _save_embeddings(conn, table, records)
+            if not staging:
+                _clear_query_cache()
             if progress:
                 progress(min(offset + len(batch), total), total)
-        # Avoid a variable-count limit for large banks. Retire old entries only
-        # after a complete pass, so a failed first request preserves the old index.
-        conn.execute("CREATE TEMP TABLE desired_semantic_paths(path TEXT PRIMARY KEY)")
-        conn.executemany("INSERT INTO desired_semantic_paths VALUES (?)", [(path,) for path in current_paths])
-        removed = conn.execute("""DELETE FROM semantic_embeddings
-            WHERE NOT EXISTS (SELECT 1 FROM desired_semantic_paths d WHERE d.path=relative_path)""").rowcount
-        conn.execute("DELETE FROM semantic_pending")
-        conn.execute(
-            "INSERT INTO semantic_meta(key, value) VALUES('version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (str(SEMANTIC_INDEX_VERSION),),
-        )
-        conn.commit()
+        with conn:
+            _begin_build_write(conn, build_id)
+            conn.execute("CREATE TEMP TABLE desired_semantic_paths(path TEXT PRIMARY KEY)")
+            conn.executemany("INSERT INTO desired_semantic_paths VALUES (?)", [(path,) for path in current_paths])
+            removed = conn.execute("""DELETE FROM semantic_embeddings
+                WHERE NOT EXISTS (SELECT 1 FROM desired_semantic_paths d WHERE d.path=relative_path)""").rowcount
+            if staging:
+                conn.execute("DELETE FROM semantic_embeddings")
+                conn.execute("""INSERT INTO semantic_embeddings
+                                SELECT s.* FROM semantic_staged_embeddings s
+                                JOIN desired_semantic_paths d ON d.path=s.relative_path""")
+                conn.execute("DELETE FROM semantic_staged_embeddings")
+                conn.execute("DELETE FROM semantic_meta WHERE key='staged_model'")
+            conn.execute("DELETE FROM semantic_pending")
+            conn.execute("DELETE FROM semantic_meta WHERE key='build_id'")
+            _set_meta(conn, "version", str(SEMANTIC_INDEX_VERSION))
+        _clear_query_cache()
         return {"total": len(valid_rows), "updated": total, "removed": removed}
 
 
@@ -418,51 +481,45 @@ def invalidate_path(relative_path: str) -> None:
 
 def refresh_pending(rows: list[dict], base_url: str, api_key: str, model_name: str) -> dict:
     """Refresh invalidated rows without rebuilding the complete index."""
-    if not rows or not model_name.strip():
+    model_name = model_name.strip()
+    if not rows or not model_name:
         return {"pending": 0, "updated": 0, "missing": 0}
     row_by_path = {index_key(row): row for row in rows if index_key(row)}
-    with closing(_connect()) as conn:
-        pending_paths = [item[0] for item in conn.execute("SELECT relative_path FROM semantic_pending ORDER BY requested_at")]
     sqlite_scope = any(row.get("SQLite题目ID") for row in rows)
-    pending_paths = [path for path in pending_paths if path.startswith("sqlite://") == sqlite_scope]
-    missing_paths = [path for path in pending_paths if path not in row_by_path]
-    if missing_paths:
-        with closing(_connect()) as conn:
-            conn.executemany("DELETE FROM semantic_pending WHERE relative_path = ?", [(path,) for path in missing_paths])
-            conn.commit()
-    pending_rows = [row_by_path[path] for path in pending_paths if path in row_by_path]
-    if not pending_rows:
-        return {"pending": len(pending_paths), "updated": 0, "missing": len(missing_paths)}
-
-    _clear_query_cache()
     updated = 0
     with closing(_connect()) as conn:
+        pending_paths = [
+            path for path, in conn.execute("SELECT relative_path FROM semantic_pending ORDER BY requested_at")
+            if path.startswith("sqlite://") == sqlite_scope
+        ]
+        if not pending_paths:
+            return {"pending": 0, "updated": 0, "missing": 0}
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            active_models = _indexed_models(conn)
+            build_id = _meta_value(conn, "build_id")
+            if active_models - {model_name} or (not active_models and build_id):
+                return {"pending": len(pending_paths), "updated": 0, "missing": 0}
+            missing_paths = [path for path in pending_paths if path not in row_by_path]
+            conn.executemany("DELETE FROM semantic_pending WHERE relative_path = ?", [(path,) for path in missing_paths])
+        pending_rows = [row_by_path[path] for path in pending_paths if path in row_by_path]
+        expected_dimensions = None
         for offset in range(0, len(pending_rows), EMBEDDING_BATCH_SIZE):
             batch = pending_rows[offset : offset + EMBEDDING_BATCH_SIZE]
             vectors = request_embeddings(base_url, api_key, model_name, [embedding_text(row) for row in batch])
-            now = time.time()
-            for row, vector in zip(batch, vectors):
-                blob, dimensions = _pack_vector(vector)
-                relative_path = index_key(row)
-                conn.execute(
-                    """
-                    INSERT INTO semantic_embeddings
-                        (relative_path, question_id, fingerprint, model_name, dimensions, vector, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(relative_path) DO UPDATE SET
-                        question_id = excluded.question_id,
-                        fingerprint = excluded.fingerprint,
-                        model_name = excluded.model_name,
-                        dimensions = excluded.dimensions,
-                        vector = excluded.vector,
-                        updated_at = excluded.updated_at
-                    """,
-                    (relative_path, str(row.get("SQLite题目ID") or row.get("题目ID") or ""), row_fingerprint(row), model_name, dimensions, blob, now),
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if _meta_value(conn, "build_id") != build_id or _indexed_models(conn) - {model_name}:
+                    break
+                dimensions = {item[0] for item in conn.execute("SELECT DISTINCT dimensions FROM semantic_embeddings")}
+                if len(dimensions) > 1:
+                    raise SemanticSearchError("语义索引中的向量维度不一致，请强制重建索引")
+                records, expected_dimensions = _embedding_records(
+                    batch, vectors, model_name, next(iter(dimensions), expected_dimensions),
                 )
-                conn.execute("DELETE FROM semantic_pending WHERE relative_path = ?", (relative_path,))
-                updated += 1
-        conn.commit()
-    _clear_query_cache()
+                _save_embeddings(conn, ACTIVE_EMBEDDINGS, records)
+            updated += len(records)
+            _clear_query_cache()
     return {"pending": len(pending_paths), "updated": updated, "missing": len(missing_paths)}
 
 
@@ -485,6 +542,7 @@ def search(
         query.strip(),
         model_name.strip(),
         max(1, int(top_k)),
+        database_change_token(SEMANTIC_INDEX_PATH),
         _rows_cache_token(rows),
     )
     cached = _query_cache_get(cache_key)
@@ -493,14 +551,15 @@ def search(
 
     scored = []
     with closing(_connect()) as conn:
-        indexed_models = [row[0] for row in conn.execute(
-            "SELECT DISTINCT model_name FROM semantic_embeddings"
-        ).fetchall()]
+        conn.execute("BEGIN")
+        indexed_models = _indexed_models(conn)
         if not indexed_models:
             raise SemanticSearchError("语义索引为空，请先重建索引")
+        if model_name.strip() not in indexed_models and _meta_value(conn, "staged_model") == model_name.strip():
+            raise SemanticSearchError("新模型的索引正在生成。请继续更新，或使用旧模型查询已发布的索引。")
         if len(indexed_models) != 1:
             raise SemanticSearchError("语义索引包含多个 embedding 模型，请重建索引")
-        if model_name.strip() != indexed_models[0]:
+        if model_name.strip() not in indexed_models:
             raise SemanticSearchError("当前 embedding 模型与索引不一致，请重建索引")
         stored = conn.execute("SELECT relative_path, dimensions, vector, fingerprint FROM semantic_embeddings").fetchall()
     vectors = request_embeddings(base_url, api_key, model_name, [query.strip()])
@@ -712,15 +771,17 @@ def search_similar_row(
     if not model_name.strip() or not os.path.exists(SEMANTIC_INDEX_PATH):
         return _rank_local_similarity(reference_row, rows, reference_id, reference_path, top_k, mode=mode)
 
+    stored = []
     with closing(_connect()) as conn:
-        indexed_models = [row[0] for row in conn.execute(
-            "SELECT DISTINCT model_name FROM semantic_embeddings"
-        ).fetchall()]
-        if not indexed_models or len(indexed_models) != 1 or indexed_models[0] != model_name.strip():
-            return _rank_local_similarity(reference_row, rows, reference_id, reference_path, top_k, mode=mode)
-        stored = conn.execute(
-            "SELECT relative_path, question_id, dimensions, vector, fingerprint FROM semantic_embeddings"
-        ).fetchall()
+        conn.execute("BEGIN")
+        indexed_models = _indexed_models(conn)
+        model_name = model_name.strip()
+        if len(indexed_models) == 1 and (model_name in indexed_models or _meta_value(conn, "staged_model") == model_name):
+            stored = conn.execute(
+                "SELECT relative_path, question_id, dimensions, vector, fingerprint FROM semantic_embeddings"
+            ).fetchall()
+    if not stored:
+        return _rank_local_similarity(reference_row, rows, reference_id, reference_path, top_k, mode=mode)
 
     vectors_by_path = {}
     vectors_by_id = {}

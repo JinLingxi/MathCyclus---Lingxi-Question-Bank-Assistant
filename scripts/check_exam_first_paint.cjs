@@ -1,7 +1,6 @@
 /* Sample the launcher from its first visible frame, before utility scripts. */
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const links='C:/Users/pc/AppData/Local/ms-playwright/.links';
-const {chromium}=require(fs.readFileSync(path.join(links,fs.readdirSync(links)[0]),'utf8').trim());
+const { chromium } = require('./browser_test_runtime.cjs');
 (async()=>{
  const browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});
  const dir='reports/exam_first_paint';fs.mkdirSync(dir,{recursive:true});
@@ -28,13 +27,13 @@ const {chromium}=require(fs.readFileSync(path.join(links,fs.readdirSync(links)[0
   await page.locator('.mc-db-browse-card-anchor').nth(9).waitFor({state:'attached',timeout:60000});
   await page.waitForTimeout(1500);
   await sidebar.getByText(/项目介绍/).first().click();
-  await page.getByRole('heading').filter({hasText:'项目体系介绍'}).first().waitFor();
+  await page.getByRole('heading', {name:'项目介绍', exact:true}).waitFor();
   await sidebar.getByText(/组卷服务/).first().click();
   await page.locator('.mc-db-browse-card-anchor').nth(9).waitFor({state:'attached',timeout:60000});
   await page.waitForTimeout(1500);
   await cdp.send('Emulation.setCPUThrottlingRate',{rate:1});
   const frames=await page.evaluate(()=>{window.__basketPaintRunning=false;return window.__basketPaintFrames;});
-  const preview=await page.getByRole('heading',{name:'SQLite 试用选题预览',exact:true}).boundingBox();
+  const preview=await page.getByRole('heading',{name:'选题预览',exact:true}).boundingBox();
   const controls=await page.getByRole('button',{name:'智能组卷',exact:true}).boundingBox();
   const gap=preview.y-controls.y-controls.height;
   const errors=await page.locator('[data-testid="stException"]').allTextContents();

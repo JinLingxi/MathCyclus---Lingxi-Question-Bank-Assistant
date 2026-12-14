@@ -1,0 +1,111 @@
+:root {
+  color: #29213a;
+  background: transparent;
+  font: 14px/1.45 system-ui, "Microsoft YaHei", sans-serif;
+  color-scheme: light;
+  --border: #ded5ed;
+  --paper: #faf8fe;
+  --ink: #382950;
+  --muted: #62526f;
+  --link: #8771a0;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+
+#map { border: 1px solid var(--border); border-radius: .75rem; overflow: hidden; background: var(--paper); }
+
+.tools {
+  display: flex;
+  gap: .35rem;
+  align-items: center;
+  padding: .45rem .6rem;
+  border-bottom: 1px solid var(--border);
+  background: #fdfbff;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: #fff;
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.tools button { min-height: 32px; padding: 0 .55rem; border-radius: .4rem; }
+#expand { margin-left: auto; }
+button:hover { background-color: #f2eafc; }
+button:disabled { opacity: .42; cursor: default; }
+button:focus-visible, #viewport:focus-visible { outline: 2px solid #76539e; outline-offset: -2px; }
+
+#viewport {
+  height: 510px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #b8a8ce var(--paper);
+}
+
+#map.expanded #viewport { height: 800px; }
+#map:fullscreen #viewport { height: calc(100dvh - 48px); }
+
+#stage {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(90px, .74fr) minmax(0, 1fr);
+  align-items: center;
+  padding: 1.15rem .75rem;
+  gap: .85rem;
+  min-height: 100%;
+  min-width: 330px;
+  max-width: 1150px;
+  margin-inline: auto;
+}
+
+#edges { position: absolute; inset: 0; pointer-events: none; }
+.root, .lane { position: relative; }
+
+.root {
+  padding: .65rem .45rem;
+  text-align: center;
+  font-weight: 680;
+  color: #fff;
+  background: #573887;
+  border-radius: .55rem;
+  overflow-wrap: anywhere;
+}
+
+.lane { display: grid; gap: 1.1rem; min-width: 0; }
+.family { min-width: 0; }
+.children { display: grid; gap: .55rem; margin-top: .55rem; }
+.children[hidden] { display: none; }
+#left .children { padding-right: .75rem; }
+#right .children { padding-left: .75rem; }
+
+.relation {
+  display: block;
+  color: var(--muted);
+  font-size: .74rem;
+  margin-bottom: .18rem;
+  overflow-wrap: anywhere;
+}
+
+.node {
+  position: relative;
+  display: block;
+  min-height: 42px;
+  width: 100%;
+  padding: .38rem .45rem;
+  border-radius: .5rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.main { background: #eee5fa; color: var(--ink); font-weight: 650; }
+.page { display: block; color: var(--muted); font-size: .72rem; font-weight: 400; }
+
+@media (min-width: 710px) {
+  #stage { padding-inline: 2rem; gap: 2rem; }
+  .node { padding-inline: .7rem; }
+  #left .children { padding-right: 1.5rem; }
+  #right .children { padding-left: 1.5rem; }
+}

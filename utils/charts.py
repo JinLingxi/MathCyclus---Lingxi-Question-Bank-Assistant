@@ -1,8 +1,24 @@
 import json
 import datetime
+from bisect import bisect_left
+from html import escape
 
-def generate_heatmap_html(daily_activity):
+
+# Fixed thresholds keep the same color meaningful as the activity history grows.
+_HEATMAP_LEVELS = (
+    (0, "rgba(148, 163, 184, 0.32)"),
+    (10, "#b7ebc9"),
+    (100, "#72d895"),
+    (500, "#36b874"),
+    (2000, "#15925a"),
+    (10000, "#0a6b43"),
+    (None, "#06452e"),
+)
+
+
+def generate_heatmap_html(daily_activity, *, legacy_activity_days=(), legacy_activity_sources=None):
     today = datetime.date.today()
+    legacy_activity_days = set(legacy_activity_days)
     # 从 2026-01-01 开始计算
     start_date = datetime.date(2026, 1, 1)
     
@@ -36,6 +52,20 @@ def generate_heatmap_html(daily_activity):
             months_html += f'<div style="width: 18px;"></div>'
     months_html += '</div>'
     
+    cutoffs = [maximum for maximum, _ in _HEATMAP_LEVELS if maximum is not None]
+    level_styles = []
+    legend_cells = []
+    for level, (maximum, color) in enumerate(_HEATMAP_LEVELS):
+        level_styles.append(f'.heatmap-container [data-level="{level}"] {{ background-color: {color}; }}')
+        if level == 0:
+            label = "无记录"
+        else:
+            minimum = cutoffs[level - 1] + 1
+            label = f"{minimum:,}–{maximum:,} 次" if maximum is not None else f"{minimum:,} 次及以上"
+        legend_cells.append(
+            f'<div class="legend-cell" data-level="{level}" title="{label}" role="img" aria-label="{label}"></div>'
+        )
+
     grid_html = '<div class="heatmap-grid">'
     for week in weeks:
         grid_html += '<div class="heatmap-col">'
@@ -45,17 +75,19 @@ def generate_heatmap_html(daily_activity):
             else:
                 date_str = day.isoformat()
                 count = daily_activity.get(date_str, 0)
-                if count == 0: level = 0
-                elif count <= 2: level = 1
-                elif count <= 5: level = 2
-                elif count <= 10: level = 3
-                else: level = 4
+                level = bisect_left(cutoffs, count)
                 
                 if count > 0:
                     title = f"{date_str} 录入/修改了 {count} 次题目"
+                    sources = (legacy_activity_sources or {}).get(date_str)
+                    if sources:
+                        detail = "、".join(f"{source} {n} 条" for source, n in sources.items())
+                        title = f"{date_str} 历史记录 {count} 条（{detail}）"
+                    elif date_str in legacy_activity_days:
+                        title += "（旧录题日志）"
                 else:
                     title = f"{date_str} 无记录"
-                grid_html += f'<div class="heatmap-cell" data-level="{level}" title="{title}"></div>'
+                grid_html += f'<div class="heatmap-cell" data-level="{level}" title="{escape(title)}"></div>'
         grid_html += '</div>'
     grid_html += '</div>'
     
@@ -83,7 +115,6 @@ def generate_heatmap_html(daily_activity):
         from {{ opacity: 0; transform: translateY(8px); }}
         to {{ opacity: 1; transform: translateY(0); }}
     }}
-    /* 美化内部滚动条 */
     .heatmap-scroll-area {{
         display: flex;
         align-items: center;
@@ -92,22 +123,40 @@ def generate_heatmap_html(daily_activity):
         overflow-x: auto;
         overflow-y: hidden;
         padding-top: 18px;
-        padding-bottom: 5px; /* 给滚动条留出空间 */
+        padding-bottom: 5px;
         scroll-behavior: auto;
         overscroll-behavior-x: contain;
+        scrollbar-width: none;
     }}
     .heatmap-scroll-area::-webkit-scrollbar {{
-        height: 12px;
+        display: none;
     }}
-    .heatmap-scroll-area::-webkit-scrollbar-track {{
+    .heatmap-position {{
+        appearance: none;
+        width: 100%;
+        height: 12px;
+        flex: 0 0 12px;
+        margin: 0;
         background: rgba(148, 163, 184, 0.16);
         border-radius: 4px;
+        cursor: ew-resize;
     }}
-    .heatmap-scroll-area::-webkit-scrollbar-thumb {{
+    .heatmap-position[hidden] {{ display: none; }}
+    .heatmap-position::-webkit-slider-thumb {{
+        appearance: none;
+        width: var(--thumb-width, 32px);
+        height: 12px;
         background: rgba(100, 116, 139, 0.46);
         border-radius: 4px;
     }}
-    .heatmap-scroll-area::-webkit-scrollbar-thumb:hover {{
+    .heatmap-position::-moz-range-thumb {{
+        width: var(--thumb-width, 32px);
+        height: 12px;
+        border: 0;
+        background: rgba(100, 116, 139, 0.46);
+        border-radius: 4px;
+    }}
+    .heatmap-position::-webkit-slider-thumb:hover {{
         background: rgba(71, 85, 105, 0.62);
     }}
     .heatmap-content {{ flex: 0 0 auto; width: max-content; }}
@@ -124,17 +173,13 @@ def generate_heatmap_html(daily_activity):
         width: 14px;
         height: 14px;
         border-radius: 3px;
-        background-color: rgba(148, 163, 184, 0.32);
         position: relative;
     }}
     .heatmap-cell:not(.hidden):hover {{
         outline: 1px solid #64748b;
         outline-offset: 1px;
     }}
-    .heatmap-cell[data-level="1"] {{ background-color: #86efac; }}
-    .heatmap-cell[data-level="2"] {{ background-color: #4ade80; }}
-    .heatmap-cell[data-level="3"] {{ background-color: #22c55e; }}
-    .heatmap-cell[data-level="4"] {{ background-color: #16a34a; }}
+    {''.join(level_styles)}
     .heatmap-cell.hidden {{ background-color: transparent; pointer-events: none; }}
     
     .heatmap-footer {{
@@ -173,35 +218,48 @@ def generate_heatmap_html(daily_activity):
                 {grid_html}
             </div>
         </div>
+        <input class="heatmap-position" type="range" min="0" max="1" value="1"
+            step="1" aria-label="左右查看活跃题目历史" hidden>
         <div class="heatmap-footer">
             <div class="legend">
                 Less
-                <div class="legend-cell" style="background-color: rgba(148, 163, 184, 0.32);"></div>
-                <div class="legend-cell" style="background-color: #86efac;"></div>
-                <div class="legend-cell" style="background-color: #4ade80;"></div>
-                <div class="legend-cell" style="background-color: #22c55e;"></div>
-                <div class="legend-cell" style="background-color: #16a34a;"></div>
+                {''.join(legend_cells)}
                 More
             </div>
         </div>
     </div>
     """
-    # Keep the calendar's scroll/hover painting independent of the main app.
-    # Only initial sizing follows the newest date; user scrolling is never reset.
+    # Drive scrolling with a local range control rather than an iframe's
+    # native scrollbar. This also keeps drag events out of Streamlit.
     return '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
     <style>html,body{margin:0;padding:0;background:transparent}</style></head><body>''' + html + '''
     <script>
     (()=>{
         const area=document.querySelector('.heatmap-scroll-area');
-        let userMoved=false,pending=false,initialized=false,latestPosition=0;
-        const latest=()=>{pending=false;if(!userMoved){
-            latestPosition=area.scrollWidth-area.clientWidth;area.scrollLeft=latestPosition;initialized=true;
-        }};
-        const schedule=()=>{if(!pending&&!userMoved){pending=true;requestAnimationFrame(latest);}};
-        for(const event of ['pointerdown','wheel','keydown'])area.addEventListener(event,()=>{userMoved=true;},{passive:true});
-        // Native scrollbar drags do not consistently dispatch pointerdown to
-        // the document. Remember manual movement without changing scroll state.
-        area.addEventListener('scroll',()=>{if(initialized&&Math.abs(area.scrollLeft-latestPosition)>1)userMoved=true;},{passive:true});
+        const slider=document.querySelector('.heatmap-position');
+        let followLatest=true,pending=false;
+        const sync=()=>{slider.value=String(Math.round(area.scrollLeft));};
+        const resize=()=>{
+            pending=false;
+            const width=area.clientWidth,total=area.scrollWidth;
+            if(!width)return;
+            const max=Math.max(0,total-width);
+            slider.hidden=!max;
+            slider.disabled=!max;
+            slider.max=String(max);
+            slider.style.setProperty('--thumb-width',Math.max(24,width*width/total)+'px');
+            if(followLatest)area.scrollLeft=max;
+            sync();
+        };
+        const schedule=()=>{if(!pending){pending=true;requestAnimationFrame(resize);}};
+        for(const event of ['wheel','keydown','touchstart'])
+            area.addEventListener(event,()=>{followLatest=false;},{passive:true});
+        slider.addEventListener('pointerdown',()=>{followLatest=false;});
+        slider.addEventListener('input',()=>{
+            followLatest=false;
+            area.scrollLeft=slider.valueAsNumber;
+        });
+        area.addEventListener('scroll',sync,{passive:true});
         new ResizeObserver(schedule).observe(area);
         document.fonts?.ready.then(schedule);schedule();
     })();

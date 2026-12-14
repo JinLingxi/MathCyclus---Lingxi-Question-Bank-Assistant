@@ -187,7 +187,7 @@ def main():
     file_path = os.path.join(root_dir, source_file)
     if not os.path.exists(file_path):
         print(f"错误：找不到文件 {file_path}")
-        print("请确保您在 'd:\\pc\\Desktop\\Work\\000高中数学题库' 目录下运行此脚本")
+        print(f"请在项目根目录 {root_dir} 下运行此脚本")
         return
 
     print(f"正在读取文件：{file_path}")

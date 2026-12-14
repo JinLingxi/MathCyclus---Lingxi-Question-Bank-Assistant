@@ -18,6 +18,7 @@ from services.database_service import (
     readonly_database_connection,
     row_to_dict,
 )
+from services.file_service import sha256_file as file_hash
 from services.revision_service import insert_question_revision_from_conn
 
 
@@ -33,15 +34,6 @@ QUESTION_ASSET_PATTERN = re.compile(
     r"\\questionasset\{(?P<alias>[^{}]+)\}",
     re.MULTILINE,
 )
-
-
-def file_hash(path: str | Path) -> str:
-    target = Path(path)
-    digest = hashlib.sha256()
-    with target.open("rb") as file:
-        for chunk in iter(lambda: file.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def asset_file_hash_matches(path: str | Path, expected: str) -> tuple[bool, str]:

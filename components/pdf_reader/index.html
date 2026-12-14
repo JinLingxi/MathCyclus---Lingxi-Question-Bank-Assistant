@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PDF 阅读器</title>
+  <link rel="stylesheet" href="./reader.css">
+  <script type="module" src="./reader.js"></script>
+</head>
+<body>
+  <header class="toolbar" aria-label="PDF 工具栏">
+    <div class="controls">
+      <button id="previous" type="button" aria-label="上一页" title="上一页">‹</button>
+      <label class="page-label">页码 <input id="page" type="number" min="1" value="1"></label>
+      <span id="total"></span>
+      <button id="next" type="button" aria-label="下一页" title="下一页">›</button>
+      <button id="book-toggle" type="button" aria-controls="book-panel" aria-expanded="false" hidden>本页题目</button>
+    </div>
+    <div class="controls">
+      <button id="smaller" type="button" aria-label="缩小" title="缩小">−</button>
+      <select id="zoom" aria-label="缩放">
+        <option value="width">适合宽度</option>
+        <option value="page">适合整页</option>
+        <option value="0.75">75%</option>
+        <option value="1" selected>100%</option>
+        <option value="1.25">125%</option>
+        <option value="1.5">150%</option>
+        <option value="2">200%</option>
+      </select>
+      <button id="larger" type="button" aria-label="放大" title="放大">+</button>
+    </div>
+    <div class="controls reader-tools" role="group" aria-label="PDF 操作工具">
+      <button type="button" data-reader-tool="select" aria-label="选择文字" aria-pressed="true" title="选择并复制 PDF 文字">选择</button>
+      <button type="button" data-reader-tool="drag" aria-label="拖拽页面" aria-pressed="false" title="按住鼠标左键拖拽页面">拖拽</button>
+    </div>
+    <div class="controls location" id="location" hidden>
+      <span id="hit-page"></span>
+      <button id="copy" type="button">复制定位</button>
+      <button id="save-hit-excerpt" type="button" hidden>存为摘录</button>
+      <button id="clear" type="button">清除高亮</button>
+    </div>
+    <div class="reader-search" id="reader-search">
+      <form id="search-form" role="search" aria-label="检索与定位">
+        <select id="search-kind" aria-label="检索类型">
+          <option value="text">正文</option>
+          <option value="formula">公式</option>
+        </select>
+        <input id="search-query" type="search" aria-label="查找内容" placeholder="查找正文" required>
+        <button id="search-submit" type="submit" aria-controls="search-results" aria-expanded="false">查找</button>
+      </form>
+      <section id="search-results" class="search-results" aria-label="定位结果" hidden>
+        <div class="search-results-heading">
+          <span id="search-status" role="status"></span>
+          <button id="close-search" type="button" aria-label="关闭定位结果">关闭</button>
+        </div>
+        <ul id="search-matches"></ul>
+      </section>
+    </div>
+    <section id="book-panel" class="book-panel" aria-label="本页题目列表" hidden>
+      <div class="search-results-heading">
+        <span id="book-page-status" role="status"></span>
+        <button id="close-book-panel" type="button" aria-label="关闭本页题目">关闭</button>
+      </div>
+      <ul id="book-matches"></ul>
+    </section>
+  </header>
+  <main id="viewport" aria-label="PDF 页面" data-tool="select" tabindex="0">
+    <p id="status" role="status">正在读取 PDF…</p>
+    <div id="pages"></div>
+  </main>
+  </main>
+  <span id="announcements" class="visually-hidden" aria-live="polite"></span>
+</body>
+</html>

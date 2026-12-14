@@ -46,6 +46,9 @@ def main() -> None:
         check("reports_denied", is_denied("reports/generated.json"), "reports/"),
         check("exports_denied", is_denied("exports/generated.tex"), "exports/"),
         check("local_stats_db_excluded", "utils/local_stats.sqlite3" not in included, "utils/local_stats.sqlite3"),
+        check("legacy_index_excluded", is_denied("utils/题库索引表.csv"), "utils/题库索引表.csv"),
+        check("prompts_included", all(f"{key}_prompt.txt" in included
+              for key in ("ocr", "tags", "solution", "cloze", "exam_polish")), "prompt files"),
         check("python_cache_excluded", not any("__pycache__/" in path for path in included), "__pycache__/"),
         check("legacy_chapters_denied", is_denied("chapters/函数/content_函数.tex"), "chapters/"),
         check("exported_papers_denied", is_denied("Test Paper Group/导出文件/example.tex"), "Test Paper Group/导出文件/"),

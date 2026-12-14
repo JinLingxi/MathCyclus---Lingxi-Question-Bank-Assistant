@@ -47,7 +47,8 @@
 \NewDocumentEnvironment{problem}{m m m m m}{%
   \refstepcounter{MCproblem}\par\addvspace{10pt}%
   {\bfseries 第\theMCproblem 题}\quad
-  \ifstrequal{#2}{BK}{{\small【#3·#1｜#4】}\par\nobreak}{}%
+  \ifboolexpr{test {\ifstrequal{#2}{BK}} or test {\ifstrequal{#2}{JC}} or test {\ifstrequal{#2}{JF}}}
+    {{\small【#3·#1｜#4】}\par\nobreak}{}%
 }{\par\addvspace{6pt}}
 \NewDocumentEnvironment{choices}{O{0}}{\begin{enumerate}[label=\Alph*.,leftmargin=2em,itemsep=2pt,topsep=3pt]}{\end{enumerate}}
 \NewDocumentCommand{\choice}{m}{\item #1}

@@ -69,7 +69,7 @@
 
 1. Windows 一键启动支持 **64 位 CPython 3.10 - 3.12**，推荐 Python 3.12。安装 Python 时建议勾选 **Python Launcher** 和 **Add python.exe to PATH**；若本机只有 Python 3.13 或更高版本，可并行安装 Python 3.12，无需卸载新版。
 
-   `启动程序.bat` 会优先通过 Python Launcher 选择 3.12、3.11 或 3.10；Launcher 不可用时会尝试 `PATH` 中的 `python`。首次运行会自动创建 `.venv`、安装依赖，并补齐本地运行目录和空 SQLite 库。
+   推荐在项目根目录运行 `python 启动程序.py`。如果 Windows 用户双击 `启动程序.bat`，批处理也会调用同一个 Python 启动器。首次启动会创建 `.venv`、安装依赖，并补齐本地运行目录和空 SQLite 库。
 
 2. 如需手动创建虚拟环境并安装依赖，可执行：
 
@@ -104,19 +104,40 @@
    python utils/init_csv_index.py
    ```
 7. 如果要把旧版 `chapters/` 迁移到 SQLite，可进入网页中的 `工具箱 → 旧 TeX 迁移到 SQLite`，先生成预览库和提升检查报告，再用强确认按钮正式提升到 `data/mathcyclus.sqlite3`。
-8. 双击运行 `启动程序.bat`，或者在终端执行：
+8. 在终端运行 Python 启动器。
 
    ```bash
    python 启动程序.py
    ```
 
-   即可自动在浏览器中打开工作台。
+   启动脚本会先处理现有 SQLite 库的待执行迁移，再打开工作台。
 
-也可以直接运行 Streamlit：
+   启动器会在缺少依赖或安装版本与 `requirements.txt` 不一致时调用 pip。依赖环境损坏时，可运行 `python 启动程序.py --repair` 重新安装。如果默认端口 8501 已被占用，可以加上 `--port 8502` 启动。
+
+如果手动运行 Streamlit，请先对已有的 SQLite 库执行迁移。
 
 ```bash
+python scripts/migrate_schema.py --apply
 streamlit run question_bank_app.py
 ```
+
+## 题库健康检查
+
+在项目根目录运行快速检查。命令只读，执行后直接退出，不会安装依赖、创建题库、执行迁移或启动网页。
+
+```bash
+python 启动程序.py --check
+```
+
+备份、升级或迁移后，可在录题较少时运行完整检查。
+
+```bash
+python 启动程序.py --check-full
+```
+
+完整检查会验证 SQLite 完整性、外键、全文索引题号、单题 TeX 生成，以及正式附件、未结草稿附件和图书馆 PDF。附件有登记摘要时还会核对 SHA-256。检查本身不会编译 PDF。
+
+看到 `warning` 时请查看具体提示。遇到 `error` 时先保留当前文件和备份，按[本地维护指南](docs/ai/bank-maintenance.md)排查。正式题、草稿和历史归档各有独立的保护范围。
 
 ## 🔄 本地升级
 
@@ -157,16 +178,22 @@ python scripts/migrate_schema.py --apply
 
 各目录的 Git/备份边界、已完成治理与当前未验证事项见 [本地数据边界与状态复核](docs/ai/local-data-boundaries-and-status.md)。历史报告中的题量和验收结果不代表当前持续录题后的状态。
 
+组卷引用计数每天首次更新时保存完整 SQLite 快照，之后记录逐批计数变化。请保留 `data/backups/exam_usage/` 下的记录。历史录题工作库若已归档，支持的复核入口可只读查看归档时的草稿。恢复与撤销步骤见[本地维护指南](docs/ai/bank-maintenance.md)。
+
 ## 📦 发布与打包边界
 
-源码版或未来安装包的“程序部分”不能直接压缩整个项目目录，必须使用白名单脚本：
+从 GitHub 下载源码时，选择包含完整迁移文件和组件的同一版本，解压后在项目根目录运行 `python 启动程序.py`。新安装会创建空库。已有题库请先备份数据库和配套资源，按[维护指南](docs/ai/bank-maintenance.md)核对版本后再升级。
+
+维护者可以用白名单脚本生成源码包。预览中的 `included_files` 列出实际打包路径，`excluded_candidates` 列出排除项。发布前请核对清单和五个提示词文件，避免带入本机自定义内容。
 
 ```bash
 python scripts/build_source_release_package.py --json
 python scripts/build_source_release_package.py --create
 ```
 
-白名单包只包含源码、schema、迁移脚本、模板、文档和必要 UI 资源；不会包含 `.env`、本地 SQLite、`db/seed/*.csv`、题目图片、报告、导出文件或旧 `chapters/` 题源。
+源码包读取当前工作目录，可能包含尚未提交的程序文件。GitHub 源码下载只包含对应提交中的文件。请在发布前分别验证这两种安装方式。仓库检出与打包核查步骤见[发布前检查](docs/ai/bank-maintenance.md#交付前复查)。
+
+保留仓库根目录的 `.gitattributes`，避免 Git 在检出时改变 SQLite 迁移脚本的换行符。不要批量转换已执行迁移的编码或换行符。Git 工作区内打包时会核对忽略规则。在没有 Git 元数据的解压目录中，脚本还会读取 `scripts/.gitignore` 和 `docs/ai/.gitignore` 中按文件名列出的本地材料。
 
 如果历史版本中已有旧题源或导出文件被 Git 跟踪，先审计再取消跟踪：
 
@@ -192,6 +219,8 @@ python scripts/audit_tracked_private_files.py --apply --confirm KEEP_LOCAL
 ├── docs/ai/               # AI/队友任务路由、录入规范和当前硬规则
 ├── services/              # 数据库、编辑、导出、统计、图片和迁移等服务层
 ├── scripts/               # 本地初始化、迁移、审计、smoke 和发布检查脚本
+│   ├── check_bank_health.py  # 只读健康检查，支持 JSON 输出
+│   └── exam_usage_undo.py    # 预览和撤销最近一批组卷计数
 ├── data/                  # 本地 SQLite 数据库、本地偏好和备份（默认不提交）
 ├── assets/questions/      # 题目图片资源（默认不提交）
 ├── reports/               # 本地审计和迁移报告（默认不提交）
@@ -202,8 +231,8 @@ python scripts/audit_tracked_private_files.py --apply --confirm KEEP_LOCAL
 ├── ocr_prompt.txt         # AI OCR 与排版约束的系统提示词（热重载）
 ├── MathCyclus_book.cls    # LaTeX 自定义文档类
 ├── question_bank_app.py   # Streamlit 主程序入口 (包含 UI 布局与核心逻辑)
-├── 启动程序.py             # 守护进程与服务启动脚本
-├── 启动程序.bat            # Windows 一键启动脚本
+├── 启动程序.py             # 启动入口，检查依赖并应用数据库迁移
+├── 启动程序.bat            # Windows 双击入口，调用 Python 启动器
 ├── requirements.txt       # Python 依赖清单
 └── env.example            # 环境变量配置模板
 ```
@@ -212,6 +241,7 @@ python scripts/audit_tracked_private_files.py --apply --confirm KEEP_LOCAL
 
 - `utils/题库索引表.csv` 是每台电脑独立生成的高速索引，不提交到 Git；题库内容变化后可运行 `python utils/init_csv_index.py` 刷新。
 - `data/mathcyclus.sqlite3` 是每台电脑自己的正式 SQLite 题库，不提交到 Git；新用户通过 `python scripts/init_local_workspace.py` 创建空库。
+- `组卷输出/` 保存本地组卷成品和编译文件，不提交到 Git。
 - `data/local_preferences.json` 保存本机默认数据源偏好，不提交到 Git；本地数据迁移包会默认包含它。
 - `assets/questions/` 存放每道题关联的非 TikZ 图片资源，不提交到 Git；迁移时通过本地数据包一起转移。
 - `reports/` 和 `exports/` 是本地审计报告与导出结果，不提交到 Git。

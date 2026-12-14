@@ -4,8 +4,10 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from threading import Barrier
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -91,6 +93,40 @@ def main() -> int:
         assert second["status"] == "ok", second
         assert second["writes_database"] is False, second
         assert second["applied"] == [], second
+
+        next_migration = migrations_dir / "0002_transaction_test.sql"
+        next_migration.write_text(
+            "CREATE TABLE migration_probe (value TEXT);\n"
+            "INSERT INTO missing_table VALUES ('blocked');\n",
+            encoding="utf-8",
+        )
+        try:
+            apply_pending_migrations(db_path, migrations_dir, apply=True, backup=False)
+        except sqlite3.OperationalError as exc:
+            assert "missing_table" in str(exc), exc
+        else:
+            raise AssertionError("The failing migration unexpectedly succeeded")
+        assert not table_exists(db_path, "migration_probe")
+        assert meta_value(db_path, "schema_version") == "1"
+        assert migration_status(db_path, migrations_dir)["pending_count"] == 1
+
+        next_migration.write_text("CREATE TABLE migration_probe (value TEXT);\n", encoding="utf-8")
+        start = Barrier(2, timeout=5)
+
+        def migrate_concurrently():
+            start.wait()
+            return apply_pending_migrations(
+                db_path, migrations_dir, apply=True, backup_dir=backup_dir, stamp="concurrent",
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            attempts = [executor.submit(migrate_concurrently) for _ in range(2)]
+            results = [attempt.result() for attempt in attempts]
+        assert all(result["status"] == "ok" for result in results), results
+        assert sum(bool(result["applied"]) for result in results) == 1, results
+        assert len(list(backup_dir.glob("*_concurrent*.sqlite3"))) == 1
+        assert table_exists(db_path, "migration_probe")
+        assert meta_value(db_path, "schema_version") == "2"
 
     print("smoke_schema_migration_service: status=ok")
     print("writes_project_database=false")

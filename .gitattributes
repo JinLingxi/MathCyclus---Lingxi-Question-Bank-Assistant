@@ -1,0 +1,3 @@
+# Migration checksums cover raw bytes. Never convert SQL line endings on checkout.
+db/migrations/*.sql -text
+*.bat text eol=crlf

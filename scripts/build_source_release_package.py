@@ -16,6 +16,7 @@ DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "exports" / "release_packages"
 
 
 INCLUDE_FILES = [
+    ".gitattributes",
     ".gitignore",
     "README.md",
     "requirements.txt",
@@ -26,6 +27,11 @@ INCLUDE_FILES = [
     "启动程序.py",
     "MathCyclus_book.cls",
     "main.tex",
+    "ocr_prompt.txt",
+    "tags_prompt.txt",
+    "solution_prompt.txt",
+    "cloze_prompt.txt",
+    "exam_polish_prompt.txt",
 ]
 
 INCLUDE_DIRS = [
@@ -87,6 +93,18 @@ DENY_PATTERNS = [
     ".env",
     ".env.*",
     "log.csv",
+    "*.zip",
+    "*.7z",
+    "*.xlsx",
+    "*.pem",
+    "*.key",
+    "*.pfx",
+    "*.p12",
+    "*.bak",
+    "*.tmp",
+    "*/node_modules/*",
+    "utils/题库索引表.csv",
+    "docs/planning/paper_catalog_g_existing_*.csv",
     "data/**",
     "db/seed/**",
     "assets/questions/**",
@@ -131,9 +149,36 @@ def matches_any(path: str, patterns: list[str]) -> bool:
 
 def is_denied(path: str) -> bool:
     normalized = normalize_path(path)
+    if Path(path).is_absolute() or ".." in normalized.split("/"):
+        return True
     if normalized in ALLOW_DENY_OVERRIDES:
         return False
+    if normalized.lower().split("/")[-1] in {"secrets.toml", ".mathcyclus_api_token", ".env"}:
+        return True
+    if any(part.startswith(".env.") for part in normalized.lower().split("/")):
+        return True
     return matches_any(normalized, DENY_PATTERNS)
+
+
+def ignored_candidates(paths: list[str]) -> set[str]:
+    """Honor repo ignores even for tracked files, and exact local exclusions in unpacked copies."""
+    ignored = set()
+    for folder in ("scripts", "docs/ai"):
+        rules = PROJECT_ROOT / folder / ".gitignore"
+        if rules.is_file():
+            for line in rules.read_text(encoding="utf-8-sig").splitlines():
+                if line.startswith("/"):
+                    ignored.add(folder + line)
+    if paths and (PROJECT_ROOT / ".git").exists():
+        check = subprocess.run(
+            ["git", "check-ignore", "--no-index", "-z", "--stdin"],
+            cwd=PROJECT_ROOT, input=("\0".join(paths) + "\0").encode("utf-8"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        if check.returncode not in (0, 1):
+            raise RuntimeError("无法核对 Git 忽略规则，已停止打包。")
+        ignored.update(check.stdout.decode("utf-8").split("\0"))
+    return ignored
 
 
 def relative_to_root(path: Path) -> str:
@@ -159,7 +204,7 @@ def iter_included_candidates() -> list[Path]:
                 candidates.append(path)
     unique: dict[str, Path] = {}
     for path in candidates:
-        unique[relative_to_root(path)] = path
+        unique[path.relative_to(PROJECT_ROOT).as_posix()] = path
     return [unique[key] for key in sorted(unique)]
 
 
@@ -168,9 +213,17 @@ def build_manifest() -> dict[str, Any]:
     blocked_included: list[str] = []
     excluded_candidates: list[str] = []
     required_files = set(INCLUDE_FILES)
-    for path in iter_included_candidates():
-        relative = relative_to_root(path)
-        if is_denied(relative):
+    candidates = iter_included_candidates()
+    safe = []
+    for path in candidates:
+        relative = path.relative_to(PROJECT_ROOT).as_posix()
+        if path.resolve() != path:
+            blocked_included.append(relative)
+        else:
+            safe.append(relative)
+    ignored = ignored_candidates(safe)
+    for relative in safe:
+        if is_denied(relative) or relative in ignored:
             if relative in required_files:
                 blocked_included.append(relative)
             else:
@@ -247,6 +300,7 @@ def main() -> None:
         "created": created,
         "package": relative_to_root(output_path),
         "included_count": len(manifest["included_files"]),
+        "included_files": manifest["included_files"],
         "excluded_count": len(manifest["excluded_candidates"]),
         "excluded_candidates": manifest["excluded_candidates"],
         "blocked_included": manifest["blocked_included"],

@@ -66,14 +66,14 @@ def _json_list_to_list(value: Any) -> list[str]:
     return [str(item).strip() for item in parsed if str(item).strip()]
 
 
-def _split_text_list(value: Any) -> list[str]:
+def _split_text_list(value: Any, *, split_commas: bool = False) -> list[str]:
     if isinstance(value, list):
         raw_items = value
     else:
         text = "" if value is None else str(value)
-        raw_items = []
-        for line in text.replace("，", "\n").replace(",", "\n").splitlines():
-            raw_items.append(line)
+        if split_commas:
+            text = text.replace("，", "\n").replace(",", "\n")
+        raw_items = text.splitlines()
     return [str(item).strip() for item in raw_items if str(item).strip()]
 
 
@@ -114,7 +114,7 @@ def edit_form_to_question_updates(form_values: dict[str, Any]) -> dict[str, Any]
     if "choices_text" in form_values:
         updates["choices_json"] = _split_text_list(form_values.get("choices_text"))
     if "tags_text" in form_values:
-        updates["tags_json"] = _split_text_list(form_values.get("tags_text"))
+        updates["tags_json"] = _split_text_list(form_values.get("tags_text"), split_commas=True)
     return normalize_question_updates(updates)
 
 
@@ -164,7 +164,9 @@ def get_question_edit_state(
     options = list_question_filter_options(db_path)
     return {
         "question_id": safe_question_id,
+        "question": question,
         "form": question_to_edit_form(question),
+        "choice_items": _json_list_to_list(question.get("choices_json")),
         "visible_fields": visible_question_edit_fields(),
         "question_types": options.get("question_types", []),
         "revisions": list_question_revisions(db_path, question_id=safe_question_id, limit=revision_limit),
@@ -228,16 +230,44 @@ def normalize_question_updates(updates: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def update_question_fields(
+def save_question_edit_form(
     db_path: str | None,
     question_id: str,
-    updates: dict[str, Any],
+    original_question: dict[str, Any],
+    original_form: dict[str, Any],
+    form_values: dict[str, Any],
     *,
     operator: str = "",
     note: str = "",
     change_source: str = "manual_edit",
 ) -> dict[str, Any]:
-    """Update one question and record a revision in the same transaction."""
+    """Save the edited fields against the snapshot used to open the form."""
+    updates = edit_form_to_question_updates({
+        field: value for field, value in form_values.items()
+        if field in original_form and value != original_form[field]
+    })
+    return update_question_fields(
+        db_path,
+        question_id,
+        updates,
+        expected_fields={field: original_question[field] for field in updates},
+        operator=operator,
+        note=note,
+        change_source=change_source,
+    )
+
+
+def update_question_fields(
+    db_path: str | None,
+    question_id: str,
+    updates: dict[str, Any],
+    *,
+    expected_fields: dict[str, Any] | None = None,
+    operator: str = "",
+    note: str = "",
+    change_source: str = "manual_edit",
+) -> dict[str, Any]:
+    """Update and record a revision, checking original fields for interactive edits."""
     safe_question_id = str(question_id or "").strip()
     if not safe_question_id:
         raise QuestionEditError("question_id 不能为空")
@@ -253,6 +283,7 @@ def update_question_fields(
         }
 
     with existing_database_connection(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         before = row_to_dict(
             conn.execute(
                 "SELECT * FROM question WHERE question_id = ?",
@@ -276,10 +307,33 @@ def update_question_fields(
                 "after": before,
             }
 
-        candidate_after = dict(before)
-        candidate_after.update({field: normalized_updates[field] for field in fields})
+        if expected_fields is not None:
+            conflicts = [
+                field for field in fields
+                if _normalize_question_field(field, before[field])
+                != _normalize_question_field(field, expected_fields[field])
+            ]
+            if conflicts:
+                labels = {
+                    "question_type_id": "题型", "stem_tex": "题干", "choices_json": "选项",
+                    "answer_tex": "答案", "solution_tex": "解析", "difficulty": "难度",
+                    "tags_json": "标签", "note": "备注", "official_flag": "官方标记",
+                }
+                details = "、".join(labels.get(field, field) for field in conflicts)
+                raise QuestionEditError(f"{details}已在其他会话中修改。请保留当前输入，重新打开题目核对后再保存。")
+
+            from services.export_service import question_to_legacy_tex
+            from services.question_db_service import get_question
+
+            candidate = get_question(db_path, safe_question_id, _connection=conn)
+            candidate.update({field: normalized_updates[field] for field in fields})
+            canonical_tex = question_to_legacy_tex(candidate)
+            if canonical_tex != before["canonical_tex"]:
+                normalized_updates["canonical_tex"] = canonical_tex
+                fields.append("canonical_tex")
+
         assignments = ", ".join(f"{field} = ?" for field in fields)
-        params = [candidate_after[field] for field in fields]
+        params = [normalized_updates[field] for field in fields]
         params.append(safe_question_id)
         conn.execute(
             f"""

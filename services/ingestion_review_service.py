@@ -100,7 +100,7 @@ def paper_drafts(db_path, nodes, paper_id, *, with_assets=False):
                 by_id[asset['draft_id']]['assets'].append(dict(asset))
     def order(row):
         extra = metadata(row.get('extra_json'))
-        if extra.get('source_kind') == '教材':
+        if extra.get('source_kind') in ('教材', '教辅', 'JC', 'JF'):
             position = int(extra.get('book_display_order') or int(extra.get('page_start') or 0) * 1000 + int(extra.get('page_local_index') or 0))
             return ((-1, position),), row['draft_id']
         number = str(extra.get('detected_question_number') or extra.get('question_number') or row['source_item_id'])

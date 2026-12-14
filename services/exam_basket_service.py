@@ -5,12 +5,9 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
-from contextlib import closing
-from datetime import datetime
 from pathlib import Path
 
-from services.database_service import readonly_database_connection, existing_database_connection, resolve_database_path
+from services.database_service import readonly_database_connection
 from services.question_db_service import get_question
 from services.smart_exam_service import question_ref, ref_question_id
 from services.asset_service import list_assets
@@ -32,6 +29,10 @@ def upgrade_basket_refs(db_path, refs, project_root, *, return_mapping=False):
             if path in paths and paths[path] != row["question_id"]:
                 ambiguous.add(path)
             paths[path] = row["question_id"]
+        missing = {normalized(ref) for ref in refs if not ref_question_id(ref)} - paths.keys()
+        if missing:
+            from services.archived_basket_refs import archived_matches
+            paths.update(archived_matches(conn, root, normalized, missing))
     result, mapping = [], {}
     for ref in refs:
         key = normalized(ref) if not ref_question_id(ref) else ""
@@ -54,7 +55,7 @@ def reference_label(db_path, ref):
 
 
 def materialize_sqlite_question(db_path, question_id, project_root, output_dir):
-    from services.export_service import question_to_legacy_tex, copy_graphics_for_export, copy_questionassets_for_export
+    from services.export_service import question_to_export_tex, copy_graphics_for_export, copy_questionassets_for_export
     q = get_question(db_path, question_id)
     if not q:
         raise ValueError("题目不存在：" + question_id)
@@ -62,7 +63,7 @@ def materialize_sqlite_question(db_path, question_id, project_root, output_dir):
         raise ValueError("题目ID不能用于安全的导出文件名")
     target_dir = Path(output_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
-    tex = question_to_legacy_tex(q)
+    tex = question_to_export_tex(q)
     tex, graphics = copy_graphics_for_export(q, tex, target_dir, project_root, figures_dir_name="figures")
     tex, assets = copy_questionassets_for_export(q, tex, target_dir, project_root, db_path, figures_dir_name="figures")
     missing = [r["ref"] for r in graphics + assets if r.get("status") == "missing"]
@@ -94,7 +95,8 @@ def materialize_exam_blocks(db_path, blocks, project_root, output_root=None):
             if not q:
                 raise ValueError("试题篮中的题目已被移除：" + qid)
             assets = list_assets(db_path, question_id=qid)
-            digest = hashlib.sha256(json.dumps([q, assets], ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
+            # Refresh previously exported TeX when layout or image bounds change.
+            digest = hashlib.sha256(json.dumps(["exam-tex-v13", q, assets], ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
             target = base / qid / digest / (qid + ".tex")
             block["path"] = str(target) if target.is_file() else materialize_sqlite_question(db_path, qid, root, target.parent)
             block["selection_ref"], block["question_id"] = ref, qid
@@ -104,19 +106,9 @@ def materialize_exam_blocks(db_path, blocks, project_root, output_root=None):
 
 
 def increment_sqlite_exam_usage(db_path, question_ids):
-    """Called only after a user generates a new exam; preserve a DB snapshot."""
+    """Count each selected question once after a new exam is generated."""
+    from services.exam_usage_service import record_usage
     ids = list(dict.fromkeys(question_ids))
     if not ids:
         return 0
-    database = Path(resolve_database_path(db_path))
-    backup = database.parent / "backups" / ("before_exam_usage_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".sqlite3")
-    backup.parent.mkdir(parents=True, exist_ok=True)
-    with readonly_database_connection(db_path) as source, closing(sqlite3.connect(backup)) as target:
-        source.backup(target)
-    with existing_database_connection(db_path) as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        for qid in ids:
-            if not conn.execute("SELECT 1 FROM question WHERE question_id=?", (qid,)).fetchone():
-                raise ValueError("引用计数目标不存在：" + qid)
-            conn.execute("UPDATE question SET usage_count=COALESCE(usage_count,0)+1 WHERE question_id=?", (qid,))
-    return len(ids)
+    return record_usage(db_path, ids)

@@ -186,6 +186,7 @@ CREATE TABLE IF NOT EXISTS book (
     grade TEXT NOT NULL DEFAULT '',
     volume TEXT NOT NULL DEFAULT '',
     curriculum_version TEXT NOT NULL DEFAULT '',
+    source_code TEXT NOT NULL DEFAULT 'JC' CHECK (source_code IN ('JC', 'JF')),
     description TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -430,7 +431,7 @@ INSERT OR IGNORE INTO question_type(question_type_id, code, name, description) V
 
 INSERT OR IGNORE INTO app_meta(key, value) VALUES
     ('app_name', 'MathCyclus'),
-    ('schema_version', '11'),
+    ('schema_version', '12'),
     ('schema_baseline', '20260903');
 
 INSERT OR IGNORE INTO schema_migration(version, name, checksum) VALUES
@@ -439,8 +440,9 @@ INSERT OR IGNORE INTO schema_migration(version, name, checksum) VALUES
     (3, 'paper_catalog_matching', ''),
     (4, 'draft_asset_crop_metadata', '767bc1ff13350fb250eca2099c087aaa1efacc4c38a35e35fa7ef24071a1fd09'),
     (5, 'runtime_query_indexes', ''),
-    (6, 'question_fts', '8335477992019a5df1f72a164473383d6e84dea7d6de03626457b41ac82d02ed'),
+    -- The FTS5 table and triggers are created by migration 0006, not by this schema.
     (7, 'judgement_question_type', '2953b195ca0484c4daaf642959726108ff5ed37220b3971e1ef83b9c51000e77'),
     (8, 'draft_review_gate', '6938dbe0f3acf8de3ac7ab514022e10024cdfb2c6805144eb74492d4eb50e018'),
     (9, 'equivalence_relation_audit', '2b91ea10a1b41c8c357f439ed58040826a87d8fc7f8e91a1995e093dc4815241'),
-    (11, 'import_batch_hierarchy', '');
+    (11, 'import_batch_hierarchy', ''),
+    (12, 'book_source_codes', '');

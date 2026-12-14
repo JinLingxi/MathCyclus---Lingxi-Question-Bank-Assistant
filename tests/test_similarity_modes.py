@@ -1,12 +1,14 @@
 import sqlite3
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
 from services import semantic_search_service as semantic
-from services.sqlite_legacy_adapter import enrich_similarity_metadata, sqlite_summary_to_legacy_row
+from services.database_service import SCHEMA_PATH, database_connection, readonly_database_connection
+from services.question_db_service import QuestionListFilters
+from services.sqlite_legacy_adapter import enrich_similarity_metadata, list_sqlite_legacy_rows, sqlite_summary_to_legacy_row
 from services.question_similarity_service import SIM_MAIN_THRESHOLD
 
 
@@ -89,6 +91,33 @@ class SimilarityModesTests(unittest.TestCase):
             self.assertEqual(enriched["配图数量"], 1)
             self.assertEqual(semantic.row_fingerprint(enriched), fingerprint)
             self.assertEqual(path.read_bytes(), before_bytes)
+
+    def test_bulk_candidate_read_respects_filters_and_uses_one_question_query(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "formal.sqlite3")
+            with database_connection(path) as conn:
+                conn.executescript(Path(SCHEMA_PATH).read_text(encoding="utf-8"))
+                conn.executemany("INSERT INTO question(question_id, difficulty) VALUES (?, ?)",
+                                 [(f"Q{index:04d}", index % 2 + 2) for index in range(240, 0, -1)])
+
+            statements = []
+
+            @contextmanager
+            def trace_read(db_path):
+                with readonly_database_connection(db_path) as conn:
+                    conn.set_trace_callback(statements.append)
+                    yield conn
+
+            filters = QuestionListFilters(difficulty=2, limit=2, offset=3)
+            expected = [f"Q{index:04d}" for index in range(8, 241, 2)]
+            with patch("services.sqlite_legacy_adapter.readonly_database_connection", trace_read):
+                bulk = list_sqlite_legacy_rows(path, filters, max_rows=0, include_similarity_metadata=True)
+            self.assertEqual([item["SQLite题目ID"] for item in bulk], expected)
+            self.assertEqual(sum("ORDER BY q.question_id" in sql for sql in statements), 1)
+            self.assertTrue(all(item["配图数量"] == 0 for item in bulk))
+            self.assertEqual([item["SQLite题目ID"] for item in list_sqlite_legacy_rows(path, filters)], expected[:2])
+            self.assertEqual([item["SQLite题目ID"] for item in list_sqlite_legacy_rows(path, filters, max_rows=105)],
+                             expected[:105])
 
 
 if __name__ == "__main__":

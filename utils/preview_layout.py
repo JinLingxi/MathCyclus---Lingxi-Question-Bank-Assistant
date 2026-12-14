@@ -29,7 +29,7 @@ CHOICE_LAYOUT = r'''<style>
  let style=doc.getElementById('mc-choice-layout-style');
  if(!style){style=doc.createElement('style');style.id='mc-choice-layout-style';doc.head.appendChild(style);}
  if(style.textContent!==css)style.textContent=css;
- if(previous?.version===2){previous.schedule();return;}
+ if(previous?.version===3){previous.schedule();return;}
  previous?.dispose?.();
  const measurements=new Map();
  const observed=new Map();
@@ -70,7 +70,7 @@ CHOICE_LAYOUT = r'''<style>
       pending.set(key,clone);probes.push([key,clone]);
      }
     });
-    if(cell.querySelector('iframe')) required=Math.max(required,190);
+    if(cell.querySelector('iframe,.mc-preview-figure')) required=Math.max(required,190);
    });
    const width=grid.getBoundingClientRect().width;
    if(!observed.has(grid)){observed.set(grid,width);resizeObserver.observe(grid);}
@@ -114,7 +114,7 @@ CHOICE_LAYOUT = r'''<style>
  window.parent.addEventListener('resize',schedule);
  doc.fonts?.ready.then(schedule);
  doc.fonts?.addEventListener('loadingdone',fontsChanged);
- window.parent.__mcChoiceLayout={version:2,schedule,dispose:()=>{
+ window.parent.__mcChoiceLayout={version:3,schedule,dispose:()=>{
   window.clearTimeout(timer);observer.disconnect();resizeObserver.disconnect();
   window.parent.removeEventListener('resize',schedule);
   doc.fonts?.removeEventListener('loadingdone',fontsChanged);

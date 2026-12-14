@@ -12,6 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from services.question_db_service import QuestionListFilters, count_questions
+from services.database_service import readonly_database_connection
 from services.sqlite_legacy_adapter import (
     LEGACY_CSV_HEADERS,
     list_resolved_legacy_card_paths,
@@ -27,10 +28,13 @@ def check(name: str, ok: bool, detail=None) -> dict:
 def main() -> int:
     db_path = "data/mathcyclus.sqlite3"
     before_count = count_questions(db_path)
-    cards = list_sqlite_legacy_cards(
-        db_path,
-        QuestionListFilters(chapter="三角函数", limit=5, offset=0),
-    )
+    # A recently imported SQLite question need not have a legacy TeX file.
+    with readonly_database_connection(db_path) as conn:
+        ids = tuple(row[0] for row in conn.execute(
+            "SELECT question_id FROM legacy_question_map WHERE replace(legacy_file_path,char(92),'/') "
+            "LIKE 'chapters/%' ORDER BY question_id LIMIT 5"))
+    filters = QuestionListFilters(question_ids=ids, limit=5)
+    cards = list_sqlite_legacy_cards(db_path, filters)
     after_count = count_questions(db_path)
 
     checks = []
@@ -47,7 +51,7 @@ def main() -> int:
     resolved_sample = [resolve_legacy_card_file_path(card, PROJECT_ROOT) for card in cards]
     summary_paths = list_resolved_legacy_card_paths(
         db_path,
-        QuestionListFilters(chapter="三角函数", limit=5, offset=0),
+        filters,
         project_root=PROJECT_ROOT,
     )
     checks.append(

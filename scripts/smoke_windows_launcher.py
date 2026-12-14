@@ -1,65 +1,61 @@
 from __future__ import annotations
 
 import json
-import sys
+import runpy
+import subprocess
 from pathlib import Path
-from typing import Any
+from unittest.mock import patch
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-LAUNCHER = PROJECT_ROOT / "启动程序.bat"
-
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8")
-
-
-def check(name: str, ok: bool, detail: Any = "") -> dict[str, Any]:
-    return {"name": name, "ok": ok, "detail": detail}
 
 
 def main() -> None:
-    checks: list[dict[str, Any]] = []
-    text = LAUNCHER.read_text(encoding="utf-8")
-    lines = [line.rstrip() for line in text.splitlines()]
+    launcher = runpy.run_path(str(PROJECT_ROOT / "启动程序.py"))
+    run = launcher["main"]
+    checks = []
 
-    required_snippets = [
-        'set "VENV_PYTHON=%VENV_DIR%\\Scripts\\python.exe"',
-        'set "INIT_WORKSPACE=%CD%\\scripts\\init_local_workspace.py"',
-        '"%VENV_PYTHON%" -m pip install --disable-pip-version-check --requirement "%REQUIREMENTS%"',
-        '"%VENV_PYTHON%" "%INIT_WORKSPACE%" --skip-gitignore-check',
-        '"%VENV_PYTHON%" -m streamlit run "%MAIN_APP%" --server.port=8501 --server.headless=false',
+    batch = (PROJECT_ROOT / "启动程序.bat").read_text(encoding="ascii")
+    checks.append({"name": "batch_forwards_to_same_name_python_script", "ok": '"%~dpn0.py" %*' in batch})
+
+    for option, extra in [("--check", []), ("--check-full", ["--full"])]:
+        with patch.object(Path, "is_file", return_value=True), patch.object(subprocess, "run") as command:
+            command.return_value.returncode = 1
+            completed = run([option])
+        checks.append({"name": "read_only_" + option, "ok": completed == 1 and command.call_count == 1
+                       and command.call_args.args[0][1:] == ["-B", "scripts/check_bank_health.py", *extra]})
+
+    with patch.object(Path, "is_file", return_value=True), patch.object(subprocess, "run") as command:
+        command.return_value.returncode = 0
+        completed = run(["--repair", "--port", "8659", "--headless", "--address", "127.0.0.1"])
+    calls = [call.args[0][1:] for call in command.call_args_list]
+    expected = [
+        ["scripts/ensure_local_dependencies.py", "requirements.txt", "--repair"],
+        ["scripts/init_local_workspace.py", "--skip-gitignore-check"],
+        ["scripts/migrate_schema.py", "--apply"],
+        ["-m", "streamlit", "run", "question_bank_app.py", "--server.port=8659",
+         "--server.headless=true", "--server.address=127.0.0.1", "--server.fileWatcherType=none"],
     ]
-    for snippet in required_snippets:
-        checks.append(check(f"contains:{snippet[:38]}", snippet in text, snippet))
+    checks.append({"name": "python_runs_dependencies_workspace_migration_then_server", "ok": completed == 0 and calls == expected})
 
-    init_index = text.find('"%VENV_PYTHON%" "%INIT_WORKSPACE%" --skip-gitignore-check')
-    streamlit_index = text.find('"%VENV_PYTHON%" -m streamlit run "%MAIN_APP%"')
-    checks.append(
-        check(
-            "local_workspace_before_streamlit",
-            init_index >= 0 and streamlit_index >= 0 and init_index < streamlit_index,
-            {"init_index": init_index, "streamlit_index": streamlit_index},
-        )
-    )
-    checks.append(
-        check(
-            "no_stray_top_level_closing_paren",
-            not any(line == ")" and idx > 0 and lines[idx - 1].lower().startswith("goto :venv_ready") for idx, line in enumerate(lines)),
-            "",
-        )
-    )
-    checks.append(check("does_not_execute_streamlit_in_smoke", True, "static check only"))
+    with patch.object(Path, "is_file", return_value=False), patch.dict(run.__globals__, {
+        "bootstrap_python": lambda: ["bootstrap-python"],
+    }), patch.object(subprocess, "run") as command:
+        command.return_value.returncode = 0
+        completed = run([])
+    checks.append({
+        "name": "first_launch_creates_venv",
+        "ok": completed == 0 and command.call_args_list[0].args[0][:3] == ["bootstrap-python", "-m", "venv"],
+    })
 
-    failed = [item for item in checks if not item["ok"]]
-    report = {
-        "status": "failed" if failed else "ok",
-        "launcher": LAUNCHER.name,
-        "checks": checks,
-        "executes_launcher": False,
-    }
-    print(json.dumps(report, ensure_ascii=False, indent=2))
-    if failed:
-        raise SystemExit(1)
+    with patch.object(Path, "is_file", return_value=True), patch.object(subprocess, "run") as command:
+        command.side_effect = subprocess.CalledProcessError(7, ["dependency check"])
+        completed = run([])
+    checks.append({"name": "failed_preparation_stops_startup", "ok": completed == 7 and command.call_count == 1})
+
+    passed = all(check["ok"] for check in checks)
+    print(json.dumps({"status": "ok" if passed else "failed", "checks": checks}, indent=2))
+    raise SystemExit(0 if passed else 1)
 
 
 if __name__ == "__main__":

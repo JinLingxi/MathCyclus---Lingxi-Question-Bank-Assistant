@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 from services.database_service import readonly_database_connection
 from services.export_service import question_to_legacy_tex
-from services.question_db_service import QuestionListFilters, count_questions, get_question_bundle, list_questions
+from services.question_db_service import QuestionListFilters, get_question_bundle, iter_question_summaries, list_questions
 
 
 LEGACY_CSV_HEADERS = [
@@ -56,11 +58,12 @@ def _json_list(value: Any) -> list[str]:
     return [str(item).strip() for item in parsed if str(item).strip()]
 
 
-def _question_type_map(db_path: str | None = None) -> dict[int, str]:
-    with readonly_database_connection(db_path) as conn:
-        rows = conn.execute("SELECT question_type_id, code, name FROM question_type").fetchall()
-    labels: dict[int, str] = {}
+def _question_type_labels(conn: sqlite3.Connection) -> tuple[dict[int, str], dict[int, str]]:
+    rows = conn.execute("SELECT question_type_id, code, name FROM question_type")
+    display_labels: dict[int, str] = {}
+    formal_labels: dict[int, str] = {}
     for row in rows:
+        type_id = int(row["question_type_id"])
         code = str(row["code"] or "")
         raw_name = str(row["name"] or "")
         if code in {"single_choice", "multiple_choice"}:
@@ -71,8 +74,9 @@ def _question_type_map(db_path: str | None = None) -> dict[int, str]:
             label = "解答题"
         else:
             label = raw_name or "其他"
-        labels[int(row["question_type_id"])] = label
-    return labels
+        display_labels[type_id] = label
+        formal_labels[type_id] = raw_name
+    return display_labels, formal_labels
 
 
 def _source_from_bundle(bundle: dict) -> dict[str, str]:
@@ -180,6 +184,7 @@ def sqlite_summary_to_legacy_row(
     summary: dict[str, Any],
     *,
     question_type_labels: dict[int, str] | None = None,
+    formal_question_type_labels: dict[int, str] | None = None,
 ) -> dict[str, str]:
     """Convert one SQLite summary row to old CSV-index fields.
 
@@ -210,11 +215,15 @@ def sqlite_summary_to_legacy_row(
 
     question_type_id = summary.get("question_type_id")
     question_type = ""
+    formal_question_type = ""
     if question_type_id is not None:
         try:
-            question_type = (question_type_labels or {}).get(int(question_type_id), "")
-        except Exception:
-            question_type = ""
+            type_key = int(question_type_id)
+        except (TypeError, ValueError, OverflowError):
+            pass
+        else:
+            question_type = (question_type_labels or {}).get(type_key, "")
+            formal_question_type = (formal_question_type_labels or {}).get(type_key, "")
 
     stem_tex = str(summary.get("stem_tex") or "")
     answer_tex = str(summary.get("answer_tex") or "")
@@ -250,6 +259,8 @@ def sqlite_summary_to_legacy_row(
     }
     for header in LEGACY_CSV_HEADERS:
         row.setdefault(header, "")
+    if formal_question_type_labels is not None:
+        row["正式题型"] = formal_question_type
     return row
 
 
@@ -313,7 +324,8 @@ def list_sqlite_legacy_cards(
     """Return SQLite questions shaped for future legacy browse/exam migration."""
     filters = filters or QuestionListFilters()
     summaries = list_questions(db_path, filters)
-    type_labels = _question_type_map(db_path)
+    with readonly_database_connection(db_path) as conn:
+        type_labels, _ = _question_type_labels(conn)
     cards = []
     for summary in summaries:
         question_id = str(summary.get("question_id") or "")
@@ -322,22 +334,6 @@ def list_sqlite_legacy_cards(
         bundle = get_question_bundle(db_path, question_id)
         cards.append(sqlite_bundle_to_legacy_card(bundle, question_type_labels=type_labels))
     return cards
-
-
-def _copy_filters(filters: QuestionListFilters, *, limit: int, offset: int) -> QuestionListFilters:
-    return QuestionListFilters(
-        keyword=filters.keyword,
-        year=filters.year,
-        chapter=filters.chapter,
-        source_kind=filters.source_kind,
-        paper_series=filters.paper_series,
-        source=filters.source,
-        question_number=filters.question_number,
-        question_type_id=filters.question_type_id,
-        difficulty=filters.difficulty,
-        limit=limit,
-        offset=offset,
-    )
 
 
 def list_sqlite_legacy_rows(
@@ -349,41 +345,39 @@ def list_sqlite_legacy_rows(
 ) -> list[dict[str, str]]:
     """Return SQLite summaries shaped like old CSV rows.
 
-    ``max_rows=None`` respects the supplied filter's own pagination.  Passing a
-    positive ``max_rows`` pages through summaries up to that cap.  Passing
-    ``max_rows=0`` scans all matching summaries.
+    ``max_rows=None`` uses the filter's page size. A positive ``max_rows`` sets
+    an explicit cap. A non-positive value reads all matches from the offset.
     """
-    filters = filters or QuestionListFilters()
-    type_labels = _question_type_map(db_path)
-    if max_rows is None:
+    with readonly_database_connection(db_path) as conn:
+        conn.execute("BEGIN")
+        type_labels, formal_type_labels = _question_type_labels(conn)
         rows = [
-            sqlite_summary_to_legacy_row(summary, question_type_labels=type_labels)
-            for summary in list_questions(db_path, filters)
+            sqlite_summary_to_legacy_row(
+                summary, question_type_labels=type_labels, formal_question_type_labels=formal_type_labels,
+            )
+            for summary in iter_question_summaries(db_path, filters, max_rows=max_rows, _connection=conn)
         ]
-        return enrich_similarity_metadata(rows, db_path) if include_similarity_metadata else rows
-
-    target = count_questions(db_path, filters) if max_rows <= 0 else min(max_rows, count_questions(db_path, filters))
-    rows: list[dict[str, str]] = []
-    offset = int(filters.offset or 0)
-    while len(rows) < target:
-        batch_limit = min(100, target - len(rows))
-        summaries = list_questions(db_path, _copy_filters(filters, limit=batch_limit, offset=offset))
-        if not summaries:
-            break
-        rows.extend(sqlite_summary_to_legacy_row(summary, question_type_labels=type_labels) for summary in summaries)
-        offset += len(summaries)
-    return enrich_similarity_metadata(rows, db_path) if include_similarity_metadata else rows
+        if include_similarity_metadata and rows:
+            enrich_similarity_metadata(rows, db_path, _connection=conn)
+    return rows
 
 
-def enrich_similarity_metadata(rows: list[dict], db_path: str | None = None) -> list[dict]:
+def enrich_similarity_metadata(
+    rows: list[dict],
+    db_path: str | None = None,
+    *,
+    _connection: sqlite3.Connection | None = None,
+) -> list[dict]:
     """Attach scoring-only metadata without changing vector inputs or content."""
     by_id = {str(row.get("SQLite题目ID") or ""): row for row in rows}
     ids = [qid for qid in by_id if qid]
     for row in rows:
         row["关联知识板块"] = []
         row["配图数量"] = 0
-    with readonly_database_connection(db_path) as conn:
-        conn.execute("BEGIN")
+    read = readonly_database_connection(db_path) if _connection is None else nullcontext(_connection)
+    with read as conn:
+        if _connection is None:
+            conn.execute("BEGIN")
         for start in range(0, len(ids), 500):
             batch = ids[start:start + 500]
             placeholders = ",".join("?" for _ in batch)

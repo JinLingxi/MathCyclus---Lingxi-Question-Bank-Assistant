@@ -288,11 +288,11 @@ def cmd_topic(args: argparse.Namespace, db_path: str) -> None:
 def cmd_topic_questions(args: argparse.Namespace, db_path: str) -> None:
     print_json(
         {
-            "total": count_topic_questions(db_path, args.topic_id, args.group_name or ""),
+            "total": count_topic_questions(db_path, args.topic_id, args.group_name or None),
             "items": list_topic_questions(
                 db_path,
                 args.topic_id,
-                group_name=args.group_name or "",
+                group_name=args.group_name or None,
                 limit=args.limit,
                 offset=args.offset,
             ),

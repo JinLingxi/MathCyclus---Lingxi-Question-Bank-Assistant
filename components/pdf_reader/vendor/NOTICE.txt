@@ -1,0 +1,4 @@
+Mozilla PDF.js 6.2.108, from the Apache-2.0 pdfjs-dist package.
+The core, worker, fonts, character maps and runtime assets are bundled for
+offline use. See LICENSE and the notices included with the font assets.
+Upstream: https://github.com/mozilla/pdf.js/releases/tag/v6.2.108

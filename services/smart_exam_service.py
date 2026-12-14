@@ -6,8 +6,9 @@ import json
 import random
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
+from pathlib import Path
 
-from services.database_service import readonly_database_connection
+from services.database_service import BASE_DIR, readonly_database_connection
 from services.question_db_service import QuestionListFilters, _build_where
 from services.exam_selection_service import build_exam_intent_profile
 from services.asset_service import preferred_asset_alias
@@ -16,6 +17,8 @@ TYPE_LABELS = {"single_choice": "单选题", "multiple_choice": "多选题",
                "fill_blank": "填空题", "solution": "解答题", "other": "其他"}
 SAME_RELATIONS = {"same_question", "same_stem", "duplicate", "exact"}
 REF_PREFIX = "sqlite:"
+STANDARD_EXAM_TYPE_ORDER = ["single_choice"] * 8 + ["multiple_choice"] * 3 + ["fill_blank"] * 3 + ["solution"] * 5
+OBJECTIVE_EXAM_POINTS = {"single_choice": 5, "multiple_choice": 6, "fill_blank": 5}
 
 
 def question_ref(question_id):
@@ -41,7 +44,7 @@ class CandidateOptions:
 def row_fingerprint(row):
     keys = ("question_id", "question_type_id", "type_code", "stem_tex", "choices_json", "difficulty",
             "tags_json", "note", "asset_fingerprint", "answer_tex", "solution_tex",
-            "knowledge", "primary_knowledge", "source", "year", "paper_number")
+            "knowledge", "primary_knowledge", "source", "year", "paper_number", "legacy_file_path")
     return hashlib.sha256(json.dumps({k: row.get(k) for k in keys},
         ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
@@ -49,8 +52,9 @@ def row_fingerprint(row):
 def load_exam_rows(db_path, filters=None, options=None, question_ids=None):
     """Filter the whole bank before imposing any candidate budget."""
     filters, options = filters or QuestionListFilters(), options or CandidateOptions()
-    inherited_chapter = filters.chapter
-    where, params = _build_where(replace(filters, chapter=""))
+    # A merged browse choice identifies whole labels, not independent subjects.
+    inherited_chapter = "" if filters.chapter_variants else filters.chapter
+    where, params = _build_where(filters if filters.chapter_variants else replace(filters, chapter=""))
     clauses = [where.removeprefix("WHERE ")] if where else []
     if question_ids is not None:
         ids = list(dict.fromkeys(question_ids))
@@ -87,7 +91,7 @@ def load_exam_rows(db_path, filters=None, options=None, question_ids=None):
             params.extend(subjects)
             params.extend(fallback_params)
     sql = """SELECT q.question_id,q.question_type_id,q.stem_tex,q.choices_json,q.difficulty,
-        q.tags_json,q.note,q.usage_count,q.answer_tex,q.solution_tex,
+        q.tags_json,q.note,q.usage_count,q.answer_tex,q.solution_tex,q.legacy_file_path,
         qt.code AS type_code,qt.name AS type_name,l.detected_year AS year,
         l.detected_source AS source,l.detected_question_number AS paper_number,
         l.detected_chapter,l.detected_topic
@@ -102,7 +106,13 @@ def load_exam_rows(db_path, filters=None, options=None, question_ids=None):
             JOIN knowledge_area ka ON ka.knowledge_area_id=qka.knowledge_area_id ORDER BY ka.name"""):
             knowledge[r["question_id"]].append((r["name"], bool(r["is_primary"])))
         assets = defaultdict(list)
-        for r in conn.execute("SELECT * FROM question_asset ORDER BY asset_id"):
+        # Use indexed lookups for small selections, retaining the scan for broad searches.
+        asset_sql = "SELECT * FROM question_asset"
+        asset_params = ()
+        if len(rows) <= 5000:
+            asset_sql += " WHERE question_id IN (SELECT value FROM json_each(?))"
+            asset_params = (json.dumps([row["question_id"] for row in rows]),)
+        for r in conn.execute(asset_sql + " ORDER BY asset_id", asset_params):
             asset = dict(r)
             assets[r["question_id"]].append({"alias": preferred_asset_alias(asset),
                 "role": asset["role"], "bytes": asset["file_hash"] or asset["file_path"],
@@ -258,12 +268,64 @@ def plan_selection(pool, *, target_count, pinned_rows=(), quotas=None, excluded_
             "warnings": warnings, "unknown_count": unknown, "kept_count": len(pinned_rows)}
 
 
+def replace_plan_question(pool, plan, index, *, excluded_ids=(), unknown_limit=200):
+    """Swap one generated question, preserving the other questions and their order."""
+    rows = plan["rows"]
+    if not plan["kept_count"] <= index < len(rows) or plan["errors"]:
+        raise ValueError("请先生成可调整的初选方案，手选保留题由试题篮管理。")
+    outgoing = rows[index]
+    kept = rows[:index] + rows[index + 1:]
+    candidates = [row for row in pool["rows"] if row["type_code"] == outgoing["type_code"]
+                  and row.get("question_type_id") == outgoing.get("question_type_id")]
+    trial = plan_selection(
+        {**pool, "rows": candidates}, target_count=len(rows), pinned_rows=kept,
+        quotas=Counter(row["type_code"] for row in rows),
+        excluded_ids=(*excluded_ids, outgoing["question_id"]), unknown_limit=unknown_limit,
+    )
+    if not trial["ready"]:
+        raise ValueError(f"当前条件下没有其他可换的{TYPE_LABELS[outgoing['type_code']]}。")
+    replacement = trial["rows"][-1]
+    return {**plan, "rows": kept[:index] + [replacement] + kept[index:],
+            "unknown_count": trial["unknown_count"], "warnings": trial["warnings"]}
+
+
+def exam_solution_points(question_number: int, *, standard_order: bool) -> int:
+    if standard_order and 15 <= question_number <= 19:
+        return (13, 15, 15, 17, 17)[question_number - 15]
+    return 12
+
+
+def inspect_exam_plan(db_path, rows, *, paper: bool, project_root=BASE_DIR):
+    """Check the references the exporter will need, and calculate template points."""
+    from services.export_service import collect_asset_placeholder_export_status, collect_graphics_export_status
+
+    missing = []
+    for row in rows:
+        body = "\n".join(str(row.get(field) or "") for field in ("stem_tex", "choices_json", "answer_tex", "solution_tex"))
+        checks = collect_graphics_export_status(row, project_root) if r"\includegraphics" in body else []
+        if r"\questionasset" in body:
+            checks += collect_asset_placeholder_export_status(row, project_root, db_path)
+        refs = list(dict.fromkeys(item["ref"] for item in checks
+                                  if item["status"] == "missing" or not Path(item["resolved_path"]).is_file()))
+        if refs:
+            missing.append({"question_id": row["question_id"], "references": refs})
+
+    order = [row["type_code"] for row in rows]
+    standard = order == STANDARD_EXAM_TYPE_ORDER
+    points = [
+        OBJECTIVE_EXAM_POINTS[code] if code in OBJECTIVE_EXAM_POINTS
+        else exam_solution_points(index, standard_order=standard)
+        for index, code in enumerate(order, 1)
+    ] if paper else []
+    return {"missing_images": missing, "points": points, "total_points": sum(points), "standard_order": standard}
+
+
 def ensure_plan_current(db_path, rows):
     current = {r["question_id"]: r for r in load_exam_rows(db_path, question_ids=[r["question_id"] for r in rows])}
     changed = [r["question_id"] for r in rows if r["question_id"] not in current or
                current[r["question_id"]]["fingerprint"] != r["fingerprint"]]
     if changed:
-        raise ValueError("以下题目已变化或被移除，请重新生成候选池：" + "、".join(changed))
+        raise ValueError("以下题目已变化或被移除，请重新生成初选方案：" + "、".join(changed))
     parent = {}
     def find(qid):
         parent.setdefault(qid, qid)
@@ -277,4 +339,4 @@ def ensure_plan_current(db_path, rows):
                 parent[a]=b
     groups=[find(r["question_id"]) for r in rows]
     if len(set(groups)) != len(groups):
-        raise ValueError("初选题目之间的同题关系已变化，请重新生成候选池。")
+        raise ValueError("初选题目之间的同题关系已变化，请重新生成初选方案。")

@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from services.choice_format_service import wrap_choice_item
+from services.export_layout_service import apply_export_layout, apply_paragraph_layout, limit_export_images
 from services.database_service import readonly_database_connection, row_to_dict
 from services.question_db_service import QuestionListFilters, count_questions, get_question, list_questions
+from services.read_cache_service import cached_database_read
 from services.book_service import BOOK_SECTION_DESCENDANTS_SQL, BOOK_QUESTION_ORDER_SQL
 from services.asset_service import (
     list_assets, INCLUDE_GRAPHICS_PATTERN, QUESTION_ASSET_PATTERN,
@@ -187,6 +189,7 @@ def _apply_source_context(source_kind: str, question: dict, source: dict, relati
     kind = _normalize_source_kind(source_kind)
     merged = dict(question)
     if kind == "paper":
+        merged.pop("book_source_code", None)
         merged.update(
             {
                 "detected_year": source.get("year") if source.get("year") is not None else question.get("detected_year"),
@@ -209,12 +212,14 @@ def _apply_source_context(source_kind: str, question: dict, source: dict, relati
             {
                 "detected_year": source.get("volume") or source.get("grade") or question.get("detected_year") or "",
                 "paper_series": "BK",
+                "book_source_code": source.get("source_code") or "JC",
                 "detected_source": source.get("title") or "",
                 "detected_question_number": _book_position_label(relation),
                 "detected_topic": question.get("detected_topic") or question.get("detected_chapter") or "",
             }
         )
     else:
+        merged.pop("book_source_code", None)
         merged.update(
             {
                 "paper_series": "TP",
@@ -236,8 +241,8 @@ def question_to_legacy_tex(question: dict) -> str:
     difficulty = question.get("difficulty")
     difficulty_text = "" if difficulty is None else str(difficulty)
 
-    year = question.get("detected_year") or ""
-    category = question.get("paper_series") or "G"
+    year = (question.get("book_volume") if question.get("book_source_code") else None) or question.get("detected_year") or ""
+    category = question.get("book_source_code") or question.get("paper_series") or "G"
     source = question.get("detected_source") or ""
     number = question.get("detected_question_number") or ""
     topic = question.get("detected_topic") or question.get("detected_chapter") or ""
@@ -271,6 +276,67 @@ def question_to_legacy_tex(question: dict) -> str:
         "",
     ]
     return "\n".join(parts)
+
+
+def normalize_export_newlines(tex: str) -> str:
+    """Use LF in memory so Windows text writes translate each line break once."""
+    return tex.replace("\r\n", "\n").replace("\r", "\n")
+
+
+_ANSWER_ENV = re.compile(r"\\begin\s*\{\s*(?:answers?|solutions?)\*?\s*\}", re.I)
+
+
+_CIRCLE = re.compile(r"[①-⑳]")
+_EXPORT_TOKEN = re.compile(
+    r"\\(?:questionasset|includegraphics|url|label|ref|input)(?:\[[^\]]*\])?\{[^{}]*\}"
+    r"|\\verb\*?(?P<delimiter>[^\w\s]).*?(?P=delimiter)"
+    r"|\\begin\{verbatim\}[\s\S]*?\\end\{verbatim\}"
+    r"|\\%|%[^\n]*|[①-⑳]"
+)
+
+
+def _export_glyphs(tex: str) -> str:
+    """Keep stored text intact and use the exam template's circle glyphs."""
+    def render(match: re.Match[str]) -> str:
+        token = match.group()
+        if len(token) != 1 or not _CIRCLE.fullmatch(token):
+            return token
+        number = ord(token) - ord("①") + 1
+        # Standalone handouts already route circled Unicode to a CJK font.
+        return rf"\ifdefined\circled\circled{{{number}}}\else {token}\fi{{}}"
+
+    if _CIRCLE.search(tex):
+        tex = _EXPORT_TOKEN.sub(render, tex)
+    # Pair the delimiters so a sentence before an opening $$ is untouched.
+    if "。" in tex and "$$" in tex:
+        tex = re.sub(
+            r"\$\$[^$]*\$\$",
+            lambda m: re.sub(r"。(\s*\$\$)$", r".\1", m.group()),
+            tex,
+        )
+    return tex
+
+
+def question_to_export_tex(question: dict) -> str:
+    """Check student-visible fields without changing draft or canonical rendering."""
+    if not question:
+        raise ValueError("question is empty")
+    choices = _json_list(question.get("choices_json", "[]"))
+    fields = [("题干", question.get("stem_tex") or "")]
+    fields.extend((f"选项 {i}", str(value)) for i, value in enumerate(choices, 1))
+    for label, value in fields:
+        # A TeX comment also consumes its line break, even inside a command.
+        visible = re.sub(r"(?<!\\)%[^\n]*(?:\n|$)", "", normalize_export_newlines(value))
+        if _ANSWER_ENV.search(visible):
+            qid = question.get("question_id") or question.get("legacy_id") or "未知题号"
+            raise ValueError(f"{qid} 的{label}含答案或解析环境，已停止导出。请先将解答移至独立字段。")
+    tex = question_to_legacy_tex(apply_export_layout(question))
+    return apply_paragraph_layout(question, limit_export_images(_export_glyphs(normalize_export_newlines(tex))))
+
+
+def _checked_export_items(bundle: dict) -> list[tuple[dict, str]]:
+    # Check the whole batch before copying figures from the first question.
+    return [(item, question_to_export_tex(item["question"]).rstrip()) for item in bundle["items"]]
 
 
 def find_asset_by_alias(assets: list[dict], alias: str) -> dict:
@@ -421,6 +487,7 @@ def copy_questionassets_for_export(
     return rewritten, copied
 
 
+@cached_database_read(maxsize=16)
 def list_source_export_options(db_path: str | None, source_kind: str, limit: int = 500) -> list[dict]:
     """Return selectable paper/book/topic sources with linked-question counts."""
     kind = _normalize_source_kind(source_kind)
@@ -694,11 +761,10 @@ def export_source_to_tex(
             sections.append(problem_intro)
             sections.append("")
 
-    for index, item in enumerate(bundle["items"], start=1):
+    for index, (item, tex) in enumerate(_checked_export_items(bundle), start=1):
         question = item["question"]
         question_id = item["question_id"]
         position = item.get("position_label") or str(index)
-        tex = question_to_legacy_tex(question).rstrip()
 
         if copy_graphics:
             tex, graphics = copy_graphics_for_export(question, tex, target.parent, root)
@@ -730,7 +796,7 @@ def export_source_to_tex(
             sections.append(answer_intro)
             sections.append("")
 
-    target.write_text("\n".join(sections).rstrip() + "\n", encoding="utf-8")
+    target.write_text(normalize_export_newlines("\n".join(sections)).rstrip() + "\n", encoding="utf-8")
     return {
         "source_kind": bundle["source_kind"],
         "source_kind_label": bundle["source_kind_label"],
@@ -780,17 +846,9 @@ def export_topic_to_tex(
 
 
 def _filters_for_export_page(filters: QuestionListFilters, limit: int, offset: int) -> QuestionListFilters:
-    return QuestionListFilters(
-        keyword=filters.keyword,
-        year=filters.year,
-        chapter=filters.chapter,
-        source=filters.source,
-        question_number=filters.question_number,
-        question_type_id=filters.question_type_id,
-        difficulty=filters.difficulty,
-        limit=limit,
-        offset=offset,
-    )
+    from dataclasses import replace
+
+    return replace(filters, limit=limit, offset=offset)
 
 
 def filter_export_label(filters: QuestionListFilters | None = None) -> str:
@@ -802,9 +860,12 @@ def filter_export_label(filters: QuestionListFilters | None = None) -> str:
     if filters.year is not None:
         parts.append(f"年份={filters.year}")
     if filters.chapter:
-        parts.append(f"板块={filters.chapter}")
+        parts.append(f"板块={' 或 '.join(filters.chapter_variants) if filters.chapter_variants else filters.chapter}")
     if filters.source:
         parts.append(f"来源={filters.source}")
+    book_title = getattr(filters, "book_title", "")
+    if book_title:
+        parts.append(f"教材={book_title}")
     if filters.question_number:
         parts.append(f"题号={filters.question_number}")
     if filters.question_type_id is not None:
@@ -932,10 +993,9 @@ def export_filtered_questions_to_tex(
     sections = [_filter_export_header(bundle, generated_at), ""]
     graphics_rows: list[dict[str, str]] = []
 
-    for index, item in enumerate(bundle["items"], start=1):
+    for index, (item, tex) in enumerate(_checked_export_items(bundle), start=1):
         question = item["question"]
         question_id = item["question_id"]
-        tex = question_to_legacy_tex(question).rstrip()
 
         if copy_graphics:
             tex, graphics = copy_graphics_for_export(question, tex, target.parent, root)
@@ -961,7 +1021,7 @@ def export_filtered_questions_to_tex(
         sections.append(tex)
         sections.append("")
 
-    target.write_text("\n".join(sections).rstrip() + "\n", encoding="utf-8")
+    target.write_text(normalize_export_newlines("\n".join(sections)).rstrip() + "\n", encoding="utf-8")
     return {
         "source_kind": "filter",
         "source_kind_label": "筛选",
@@ -1038,7 +1098,7 @@ def export_legacy_tree_to_tex(
             asset_placeholders = collect_asset_placeholder_export_status(question, root, db_path)
 
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(tex.rstrip() + "\n", encoding="utf-8")
+        target.write_text(normalize_export_newlines(tex).rstrip() + "\n", encoding="utf-8")
         row = {
             "question_id": question_id,
             "legacy_file_path": _text(question.get("legacy_file_path")),
@@ -1072,5 +1132,5 @@ def export_question_to_tex(db_path: str, question_id: str, output_path: str | Pa
         raise KeyError(f"question not found: {question_id}")
     target = Path(output_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(question_to_legacy_tex(question), encoding="utf-8")
+    target.write_text(question_to_export_tex(question), encoding="utf-8")
     return str(target)

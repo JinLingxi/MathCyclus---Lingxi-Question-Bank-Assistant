@@ -25,6 +25,7 @@ from services.export_service import (
     list_source_export_options,
 )
 from services.choice_format_service import unwrap_choice_item
+from services.database_service import readonly_database_connection
 from services.question_db_service import QuestionListFilters, count_questions, list_question_filter_options
 
 
@@ -173,7 +174,7 @@ def main() -> None:
         )
         legacy_files = legacy_tree_result.get("files") or []
         first_legacy_file = Path(legacy_files[0]["output_path"]) if legacy_files else Path()
-        first_legacy_tex = first_legacy_file.read_text(encoding="utf-8") if first_legacy_file.exists() else ""
+        first_legacy_tex = first_legacy_file.read_text(encoding="utf-8") if first_legacy_file.is_file() else ""
         checks.append(
             check(
                 "legacy_tree_export_files",
@@ -184,13 +185,24 @@ def main() -> None:
                 },
             )
         )
-        checks.append(
-            check(
-                "legacy_tree_mirrors_chapters",
-                any("chapters" in str(file_item.get("relative_output_path") or file_item.get("output_path") or "") for file_item in legacy_files),
-                [str(file_item.get("relative_output_path") or file_item.get("output_path") or "") for file_item in legacy_files[:3]],
-            )
-        )
+        # Check real chapter paths separately from the latest year's SQLite-only rows.
+        with readonly_database_connection(db_path) as conn:
+            paths = dict(conn.execute(
+                "SELECT question_id,replace(legacy_file_path,char(92),'/') FROM legacy_question_map "
+                "WHERE replace(legacy_file_path,char(92),'/') LIKE 'chapters/%' ORDER BY question_id LIMIT 5"))
+        if paths:
+            tree = tmp_root / "chapter_paths"
+            mirrored = export_legacy_tree_to_tex(
+                str(db_path), tree, QuestionListFilters(question_ids=tuple(paths)),
+                project_root=PROJECT_ROOT, max_questions=len(paths),
+            )["files"]
+            actual = {item["question_id"]: item["relative_output_path"] for item in mirrored}
+            checks.append(check("legacy_tree_mirrors_chapters",
+                                actual == paths and all((tree / p).is_file() for p in paths.values()), actual))
+        else:
+            checks.append(check("sqlite_only_export_paths", bool(legacy_files) and all(
+                Path(f["output_path"]).resolve().is_relative_to(legacy_tree_dir.resolve())
+                and Path(f["output_path"]).is_file() for f in legacy_files), "no chapter mappings"))
 
     question_count_after = count_questions(str(db_path))
     checks.append(

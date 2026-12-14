@@ -1,2 +1,6 @@
 [runner]
 magicEnabled = false
+
+[server]
+# Avoid unloading modules while another session is importing them.
+fileWatcherType = "none"
