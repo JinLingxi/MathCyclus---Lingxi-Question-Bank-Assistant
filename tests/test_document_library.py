@@ -130,6 +130,11 @@ class DocumentLibraryTests(unittest.TestCase):
             self.assertEqual(list_pdf_page_questions(self.db_path, other_document, 1), [])
             self.assertIsNone(get_book_pdf_location(self.db_path, "invalid-link"))
             location = get_book_pdf_location(self.db_path, "pilot-link")
+            from services.library_book_service import list_linked_pdf_sources
+            self.assertEqual(list_linked_pdf_sources(self.db_path, [
+                {"book_id": PEP_A_REQUIRED_ONE, "book_exercise_question_id": "pilot-link"},
+                {"book_id": PEP_A_REQUIRED_ONE, "book_exercise_question_id": "invalid-link"},
+            ]), [location])
             variant = get_book_pdf_location(self.db_path, "pilot-link", document_id=verified_id)
             self.assertEqual(variant["document_id"], verified_id)
             self.assertEqual(variant["page"], 2)

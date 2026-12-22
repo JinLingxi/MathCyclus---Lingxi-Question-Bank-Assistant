@@ -113,7 +113,7 @@ def render(theme, target_count, *, preview_question, sync_blocks, polish_intent,
         if filters.chapter_variants:
             active["chapter"] = " / ".join(filters.chapter_variants)
         if filters.question_ids is not None:
-            active["知识点与方法"] = f"标签命中 {len(filters.question_ids)} 题"
+            active["知识方法与核心素养"] = f"标签命中 {len(filters.question_ids)} 题"
         elif not inherit and selection_filters is not None and selection_filters.question_ids is not None:
             st.caption("未沿用左侧筛选，智能组卷不受所选标签限制。")
         labels = {"keyword":"关键词", "year":"年份", "chapter":"板块", "source_kind":"来源类型",

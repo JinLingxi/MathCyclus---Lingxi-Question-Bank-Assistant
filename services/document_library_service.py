@@ -186,21 +186,59 @@ def assign_document_folders(db_path, assignments) -> None:
             _assign_to_folder(connection, document_id, document["category"], path)
 
 
-def folder_counts(db_path) -> dict[tuple[str, str], int]:
+def textbook_edition_label(edition: str) -> str:
+    """Keep approval and edition years distinct from the publication date."""
+    text = (edition or "").strip()
+    match = re.search(r"(?<!\d)((?:19|20)\d{2})(?!\d)\s*年?\s*(审定|版)?", text)
+    if not match:
+        return ""
+    year = match.group(1)
+    return year + ("年审定" if match.group(2) == "审定" or "审定" in text else "年版")
+
+
+def _linked_titles(connection):
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='textbook_edition_pdf'").fetchone():
+        return {}
+    return dict(connection.execute(
+        "SELECT e.file_sha256,b.title FROM textbook_edition_pdf e JOIN book b USING(book_id)"
+    ))
+
+
+def question_edition(title):
+    """The question collection may be newer than the PDF's approval year."""
+    match = re.search(r"（([0-9]{4}年[^（）]*版)）$", title or "")
+    return match[1] if match else ""
+
+
+def folder_catalog(db_path, *, show_question_editions=False):
     memberships = {}
+    editions = {}
     with readonly_database_connection(db_path) as connection:
+        titles = _linked_titles(connection) if show_question_editions else {}
         rows = connection.execute(
             """
-            SELECT f.category, f.path, m.document_id FROM library_folder AS f
+            SELECT f.category, f.path, m.document_id, d.edition, d.file_sha256 FROM library_folder AS f
             LEFT JOIN library_document_folder AS m USING (folder_id)
+            LEFT JOIN library_document AS d USING (document_id)
             """
         )
-        for category, path, document_id in rows:
+        for category, path, document_id, edition, digest in rows:
             for prefix in _folder_prefixes(path):
                 documents = memberships.setdefault((category, prefix), set())
                 if document_id is not None:
                     documents.add(document_id)
-    return {node: len(documents) for node, documents in memberships.items()}
+                    if category == "教材":
+                        label = question_edition(titles.get(digest))
+                        if label and label != textbook_edition_label(edition) and not label.endswith("年版"):
+                            label = label[:4] + "题目" + ("对照版" if "对照" in label else "修订版")
+                        else:
+                            label = textbook_edition_label(edition)
+                        editions.setdefault(prefix, set()).add(label)
+    return {node: len(documents) for node, documents in memberships.items()}, editions
+
+
+def folder_counts(db_path) -> dict[tuple[str, str], int]:
+    return folder_catalog(db_path)[0]
 
 
 def category_counts(db_path) -> dict[str, int]:
@@ -248,17 +286,23 @@ def find_documents(
                 "WHERE b.document_id = d.document_id AND instr(lower(b.content), lower(?)) > 0)"
             )
             parameters.append(keyword.strip())
-        clauses.append("(" + " OR ".join(matches) + ")")
-    where = " WHERE " + " AND ".join(clauses) if clauses else ""
     order_by = SORT_OPTIONS[sort]
     with readonly_database_connection(db_path) as connection:
         connection.execute("BEGIN")
+        titles = _linked_titles(connection) if category in ("", "教材") else {}
+        if keyword.strip():
+            matched = [sha for sha, title in titles.items() if keyword.strip().casefold() in title.casefold()]
+            if matched:
+                matches.append("(d.category='教材' AND d.file_sha256 IN (" + ",".join("?" for _ in matched) + "))")
+                parameters.extend(matched)
+            clauses.append("(" + " OR ".join(matches) + ")")
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
         total = connection.execute("SELECT count(*) FROM library_document AS d" + where, parameters).fetchone()[0]
         rows = connection.execute(
             f"SELECT d.* FROM library_document AS d{where} ORDER BY {order_by} LIMIT ? OFFSET ?",
             (*parameters, limit, offset),
         )
-        return [dict(row) for row in rows], total
+        return [dict(row, question_edition=question_edition(titles.get(row["file_sha256"]))) for row in rows], total
 
 
 def search_library_pages(db_path, keyword, *, category="", folder_path="", formulas=False, limit=15, offset=0):

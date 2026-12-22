@@ -76,7 +76,7 @@ def _question_key(prefix: str, fpath: str) -> str:
     return hashlib.md5(f"{prefix}:{fpath}".encode("utf-8", errors="ignore")).hexdigest()[:12]
 
 
-def render_surface_quick_actions(surface: str, *, search_mode: str = "browse", scroll_target: str = ""):
+def render_surface_quick_actions(surface: str, *, search_mode: str = "browse", scroll_target: str = "", show_search: bool = True):
     """Render the shared search/top controls without relying on Streamlit DOM wrappers.
 
     The controls intentionally stay in normal document flow.  Older versions tried to
@@ -209,7 +209,9 @@ def render_surface_quick_actions(surface: str, *, search_mode: str = "browse", s
     # contributes height to the page title/content flow.  The visible controls
     # are created in the parent document by the script below.
     with st.sidebar:
-        if st.button("🔍 查找", key=f"{search_key}_button", use_container_width=True):
+        if show_search and st.button("🔍 查找", key=f"{search_key}_button", use_container_width=True):
+            if safe_surface in {"topic", "taxonomy", "sqlite-browse", "browse", "exam", "exam-browse"}:
+                st.session_state["exam_basket_open"] = False
             st.session_state[search_key] = True
             st.session_state["advanced_search_panel_open"] = True
             st.session_state["advanced_search_panel_collapsed"] = False
@@ -255,7 +257,7 @@ def render_surface_quick_actions(surface: str, *, search_mode: str = "browse", s
             }};
             const pin = () => {{
                 if (window.parent.__mcQuickActionsSurface !== '{safe_surface}') return;
-                const searchHost = findHost(searchKey, '查找');
+                const searchHost = {json.dumps(show_search)} ? findHost(searchKey, '查找') : null;
                 const topHost = findHost(scrollKey, '回到顶部');
                 if (!searchHost && !topHost) return;
                 [searchHost, topHost].forEach((host) => {{ if (host) host.style.display = 'none'; }});
@@ -311,7 +313,7 @@ def render_surface_quick_actions(surface: str, *, search_mode: str = "browse", s
                         if (target) target.click();
                     }};
                 }};
-                makeButton('mc-floating-search-{safe_surface}', '🔍 查找', '打开查找', searchHost, 'search');
+                if ({json.dumps(show_search)}) makeButton('mc-floating-search-{safe_surface}', '🔍 查找', '打开查找', searchHost, 'search');
                 makeButton('mc-floating-top-{safe_surface}', '⬆️ 回到顶部', '回到页面顶部', topHost, 'scroll-top');
                 if ({json.dumps(safe_surface in {"sqlite-browse", "exam"})}) {{
                     const state = doc.querySelector('#mc-db-similar-panel .mc-db-similar-status')?.dataset.state;
@@ -331,6 +333,13 @@ def render_surface_quick_actions(surface: str, *, search_mode: str = "browse", s
                 window.parent.requestAnimationFrame(() => {{ pendingPin = false; pin(); }});
             }});
             window.parent[observerKey].observe(doc.body, {{childList: true, subtree: true}});
+            const observer = window.parent[observerKey];
+            window.addEventListener("pagehide", () => {{
+                if (window.parent[observerKey] !== observer) return;
+                observer.disconnect();
+                window.parent.__mcQuickActionsSurface = null;
+                doc.getElementById(panelId)?.remove();
+            }}, {{once:true}});
         }})();
         </script>
         """,
@@ -615,11 +624,13 @@ def inject_custom_css():
         if (doc.documentElement.hasAttribute('data-mc-card-copy')) return;
         doc.documentElement.setAttribute('data-mc-card-copy', '');
         doc.addEventListener('click', async event => {
-            const button = event.target.closest?.('.mc-copy-question-tex');
+            const button = event.target.closest?.('.mc-copy-question-tex, .mc-db-asset-copy-btn');
             if (!button) return;
             try {
-                const bytes = Uint8Array.from(win.atob(button.dataset.clipboard), char => char.charCodeAt(0));
-                await win.navigator.clipboard.writeText(new win.TextDecoder().decode(bytes));
+                const text = button.dataset.copyText ?? new win.TextDecoder().decode(
+                    Uint8Array.from(win.atob(button.dataset.clipboard), char => char.charCodeAt(0))
+                );
+                await win.navigator.clipboard.writeText(text);
                 button.textContent = '已复制';
             } catch (error) {
                 button.textContent = '复制受限';
@@ -1481,7 +1492,50 @@ def _write_ocr_prompt_file(prompt: str):
     atomic_write_text(ocr_prompt_file, normalized + ("\n" if normalized else ""), backup=False)
     globals()["AI_OCR_PROMPT"] = normalized
 
-@st.dialog("API 与\n提示词", width="large")
+@st.fragment
+def _api_settings_launcher(*, sidebar=False):
+    # A dialog is an action, not a navigation choice. Keep the current page mounted.
+    if sidebar:
+        st.markdown("""
+        <style>
+        [data-testid="stSidebar"] [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"],[data-testid="stElementContainer"]) .mc-api-launch) {
+            gap: 0 !important;
+            margin-bottom: -8px;
+        }
+        [data-testid="stSidebar"] :is([data-testid="element-container"],[data-testid="stElementContainer"]):has(.mc-api-launch) {
+            display: none !important;
+        }
+        [data-testid="stSidebar"] :is([data-testid="element-container"],[data-testid="stElementContainer"]):has(.mc-api-launch) + div button {
+            display: flex; margin: auto; width: 90px !important; min-height: 58px;
+            border: none !important; background: transparent !important; box-shadow: none !important;
+        }
+        [data-testid="stSidebar"] :is([data-testid="element-container"],[data-testid="stElementContainer"]):has(.mc-api-launch) + div button:hover {
+            background: #ede9fe !important;
+        }
+        [data-testid="stSidebar"] :is([data-testid="element-container"],[data-testid="stElementContainer"]):has(.mc-api-launch) + div button p {
+            white-space: pre !important; color: #5b21b6 !important; font-size: 14px !important;
+            font-weight: 800 !important; line-height: 1.6 !important;
+        }
+        </style><span class="mc-api-launch"></span>
+        """, unsafe_allow_html=True)
+    if st.button("🔑\nAPI设置" if sidebar else "API设置",
+                 key="sidebar_api_settings" if sidebar else "top_nav_api_settings", use_container_width=True):
+        # Streamlit 1.37 can coalesce the close/open messages for the same dialog
+        # slot. Alternate two slots so Escape followed by another click remounts it.
+        if st.__version__.startswith("1.37."):
+            from streamlit.delta_generator import event_dg
+            alternate = not st.session_state.get("api_dialog_slot", False)
+            st.session_state["api_dialog_slot"] = alternate
+            if alternate:
+                event_dg.empty()
+            api_settings_dialog()
+            if not alternate:
+                event_dg.empty()
+        else:
+            api_settings_dialog()
+
+
+@st.dialog("API 设置与提示词", width="large")
 def api_settings_dialog():
     from services.runtime_capability_service import runtime_capabilities
 
@@ -1504,43 +1558,76 @@ def api_settings_dialog():
     st.markdown(
         """
         <style>
-        /* API 设置保持与淡紫主题一致，覆盖 BaseWeb 的原生错误红框。 */
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-testid="stTextInput"] input,
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-testid="stTextArea"] textarea,
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-baseweb="input"],
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-baseweb="textarea"],
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-baseweb="input"] > div,
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-baseweb="textarea"] > div {
-            border: 1px solid var(--mc-border) !important;
-            border-color: var(--mc-border) !important;
-            outline: none !important;
-            box-shadow: inset 0 1px 1px rgba(44, 39, 51, 0.03) !important;
+        [data-testid="stModal"]:has(#mc-api-settings-anchor) [role="dialog"] {
+            width: min(95vw, 1560px) !important;
+            max-width: 95vw !important;
+            margin: 2.5vh auto !important;
+            max-height: 95vh;
+            border-radius: 16px;
+            background: #fff;
+            box-shadow: 0 18px 64px #19183224;
         }
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-testid="stTextInput"] input:focus,
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-testid="stTextArea"] textarea:focus,
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-baseweb="input"]:focus-within,
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-baseweb="textarea"]:focus-within,
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-baseweb="input"] > div:focus-within,
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-baseweb="textarea"] > div:focus-within {
-            border: 1px solid var(--mc-action-border) !important;
-            border-color: var(--mc-action-border) !important;
-            box-shadow: 0 0 0 3px var(--mc-focus), inset 0 1px 1px rgba(44, 39, 51, 0.03) !important;
-            background: #ffffff !important;
+        [role="dialog"]:has(#mc-api-settings-anchor) {
+            [data-testid="stForm"] { border: none !important; padding: 0; background: transparent !important; box-shadow: none !important; }
+            [data-testid="stVerticalBlock"] { gap: .68rem; }
+            :is([data-testid="element-container"], [data-testid="stElementContainer"]):has(#mc-api-settings-anchor) { display: none; }
+            [data-testid="stWidgetLabel"] p { font-size: .86rem; font-weight: 600; color: #41465f; }
+            :is([data-baseweb="input"], [data-baseweb="textarea"]) {
+                border: 1px solid #d8dcec !important;
+                border-radius: 8px !important;
+                background: white !important;
+            }
+            :is([data-baseweb="input"], [data-baseweb="textarea"]):focus-within {
+                border-color: #9073da !important;
+                box-shadow: 0 0 0 3px #805cd414 !important;
+            }
+            :is(input, textarea, [data-baseweb="base-input"]) { background: white !important; }
+            [data-baseweb="tab-list"] { gap: 1.6rem; }
+            [data-baseweb="tab"] p { font-weight: 650; font-size: .96rem; }
+            [data-baseweb="tab"][aria-selected="true"] { color: #6941bd; }
+            [data-baseweb="tab-highlight"] { background: #7853c6; }
+            .mc-api-section {
+                display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .85rem;
+                color: #282e48; font-size: 1rem; font-weight: 700;
+                border-top: 1px solid #e5e6f0; padding-top: .85rem; margin-top: .25rem;
+            }
+            .mc-api-section { margin-bottom: .4rem; }
+            .mc-api-section.first { border: 0; padding-top: 0; }
+            .mc-api-section span { font-size: .82rem; font-weight: 400; color: #626d86; }
+            [data-testid="stNumberInputContainer"] {
+                border: 1px solid #a4acc6 !important;
+                border-radius: 8px;
+                overflow: hidden;
+            }
+            [data-testid="stNumberInputContainer"]:focus-within {
+                border-color: #7955c5 !important;
+                box-shadow: 0 0 0 3px #805cd41a !important;
+            }
+            [data-testid="stNumberInputContainer"] [data-baseweb="input"] {
+                border: 0 !important;
+                border-right: 1px solid #c3c9dc !important;
+                border-radius: 0 !important;
+                box-shadow: none !important;
+            }
+            .mc-api-status { display: flex; gap: .5rem 1.6rem; flex-wrap: wrap; font-size: .84rem;
+                padding: .65rem .85rem; background: #f5f6fc; border-radius: 8px; color: #454960; }
+            .mc-api-status b { color: #14715d; }
+            .mc-api-status b.off { color: #875822; }
+            [data-testid="stFormSubmitButton"] { display:flex; justify-content:flex-end; padding-top: .8rem; border-top: 1px solid #e5e6f0; }
+            [data-testid="stFormSubmitButton"] button p { color: #fff !important; font-weight: 600; }
+            [data-testid="stFormSubmitButton"] button {
+                background: #6845bf !important; border: 0 !important; color: white !important;
+                border-radius: 8px !important; padding: .5rem 1.45rem;
+            }
+            [data-testid="stFormSubmitButton"] button:hover { background: #5436a4 !important; }
         }
-        [role="dialog"]:has(#mc-api-settings-anchor) input:invalid,
-        [role="dialog"]:has(#mc-api-settings-anchor) textarea:invalid,
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-baseweb="input"]:has(input:invalid),
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-baseweb="textarea"]:has(textarea:invalid),
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-baseweb="input"]:has(input[aria-invalid="true"]) > div,
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-baseweb="textarea"]:has(textarea[aria-invalid="true"]) > div,
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-baseweb="input"]:has(input[aria-invalid="true"]),
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-baseweb="textarea"]:has(textarea[aria-invalid="true"]),
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-testid="stTextInput"] input[aria-invalid="true"],
-        [role="dialog"]:has(#mc-api-settings-anchor) div[data-testid="stTextArea"] textarea[aria-invalid="true"] {
-            border: 1px solid var(--mc-action-border) !important;
-            border-color: var(--mc-action-border) !important;
-            outline: none !important;
-            box-shadow: 0 0 0 3px rgba(109, 40, 217, 0.12), inset 0 1px 1px rgba(44, 39, 51, 0.03) !important;
+        @media (max-width: 800px) {
+            [role="dialog"]:has(#mc-api-settings-anchor) [data-testid="stHorizontalBlock"] {
+                flex-direction: column; gap: .6rem;
+            }
+            [role="dialog"]:has(#mc-api-settings-anchor) :is([data-testid="column"],[data-testid="stColumn"]) {
+                width: 100% !important; flex: 1 1 auto !important;
+            }
         }
         </style>
         <span id="mc-api-settings-anchor"></span>
@@ -1548,95 +1635,108 @@ def api_settings_dialog():
         unsafe_allow_html=True,
     )
 
-    st.caption(f"{env_state}：{env_path}")
-    st.caption(f"{prompt_state}：{ocr_prompt_file}")
-    st.info("OCR 实际优先使用 ocr_prompt.txt。下方提示词框显示并保存的就是这个文件内容；.env 里的 AI_OCR_PROMPT 只作为文件不存在时的备用。", icon="ℹ️")
+    def section(title, hint, *, first=False):
+        style = "mc-api-section first" if first else "mc-api-section"
+        st.markdown(
+            f'<div class="{style}">{title}<span>{hint}</span></div>',
+            unsafe_allow_html=True,
+        )
 
     with st.form("api_settings_form"):
-        api_key = st.text_input(
-            "API Key（密钥字符串，例如 sk-... 或 DashScope API Key）",
-            value=config.get("AI_API_KEY", ""),
-            type="password",
-            placeholder="sk-... / dashscope_xxx",
-        )
-        base_url = st.text_input(
-            "Base URL（接口根地址，例如 https://dashscope.aliyuncs.com/compatible-mode/v1）",
-            value=config.get("AI_BASE_URL", AI_ENV_DEFAULTS["AI_BASE_URL"]),
-            placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1",
-        )
-        model_name = st.text_input(
-            "OCR / 图片识别模型（模型名，例如 qwen-vl-plus 或 gpt-4o）",
-            value=config.get("AI_MODEL_NAME", AI_ENV_DEFAULTS["AI_MODEL_NAME"]),
-            placeholder="qwen-vl-plus",
-        )
-        solver_model = st.text_input(
-            "解题模型（可选，例如 qwen3.6-flash；留空则使用默认解题模型）",
-            value=config.get("AI_SOLVER_MODEL_NAME", AI_ENV_DEFAULTS["AI_SOLVER_MODEL_NAME"]),
-            placeholder="qwen3.6-flash",
-        )
-        embedding_model = st.text_input(
-            "Embedding 模型（可选；用于语义/混合搜索）",
-            value=config.get("AI_EMBEDDING_MODEL_NAME", AI_ENV_DEFAULTS["AI_EMBEDDING_MODEL_NAME"]),
-            placeholder="例如 text-embedding-v4",
-            help="留空即可继续使用精确搜索；填写后可在搜索页启用语义检索。",
-        )
-        st.markdown("#### 文档解析器配置")
-        st.caption("MinerU 只负责 PDF 版面、文本、公式和图片区域解析；页面级 TeX 识别仍使用上方的 OCR / 图片识别模型。MinerU 配置为空时，自动模式会回退到本地 PyMuPDF。")
-        mineru_token = st.text_input(
-            "MinerU API Token",
-            value=config.get("MINERU_API_TOKEN", ""),
-            type="password",
-            placeholder="可选；留空则不启用 MinerU 云端",
-            help="对应 MINERU_API_TOKEN。只在需要云端解析时填写。",
-        )
-        mineru_base_url = st.text_input(
-            "MinerU API 地址",
-            value=config.get("MINERU_API_BASE_URL", AI_ENV_DEFAULTS["MINERU_API_BASE_URL"]),
-            placeholder="https://mineru.net/api/v4",
-        )
-        mineru_timeout = st.number_input(
-            "MinerU 请求超时（秒）",
-            min_value=5,
-            max_value=600,
-            value=_setting_int("MINERU_API_TIMEOUT_SECONDS", AI_ENV_DEFAULTS["MINERU_API_TIMEOUT_SECONDS"], 5, 600),
-            step=5,
-        )
-        mineru_poll_interval = st.number_input(
-            "MinerU 轮询间隔（秒）",
-            min_value=1,
-            max_value=60,
-            value=_setting_int("MINERU_API_POLL_INTERVAL_SECONDS", AI_ENV_DEFAULTS["MINERU_API_POLL_INTERVAL_SECONDS"], 1, 60),
-            step=1,
-        )
-        mineru_poll_timeout = st.number_input(
-            "MinerU 最大等待时间（秒）",
-            min_value=30,
-            max_value=7200,
-            value=_setting_int("MINERU_API_POLL_TIMEOUT_SECONDS", AI_ENV_DEFAULTS["MINERU_API_POLL_TIMEOUT_SECONDS"], 30, 7200),
-            step=30,
-        )
-        st.markdown("#### 本地解析能力")
-        status_cols = st.columns(3)
-        status_cols[0].metric("PyMuPDF", "可用" if capability_status.get("PyMuPDF", {}).get("available") else "不可用")
-        status_cols[1].metric("OpenCV", "可用" if capability_status.get("OpenCV", {}).get("available") else "未安装")
-        status_cols[2].metric("MinerU 云端", "已配置" if capability_report.get("cloud_configured") else "未配置")
-        st.caption(
-            f"当前自动链路：{capability_report.get('boundary') or ''}；"
-            f"任务目录：{os.path.abspath(os.path.join(APP_ROOT, 'data', 'imports', 'pdf_jobs'))}"
-        )
-        st.markdown("#### 提示词配置")
-        st.caption("以下提示词会保存到项目根目录的独立文本文件，修改后对应功能下次调用立即生效。")
-        tags_prompt = st.text_area("难度与知识标签提示词", value=editable_prompts["tags"], height=180)
-        solution_prompt = st.text_area("答案与解析提示词", value=editable_prompts["solution"], height=220)
-        cloze_prompt = st.text_area("挖空题提示词", value=editable_prompts["cloze"], height=200)
-        exam_polish_prompt = st.text_area("组卷意图润色提示词", value=editable_prompts["exam_polish"], height=160)
-        ocr_prompt = st.text_area(
-            "OCR 提示词（保存到 ocr_prompt.txt）",
-            value=ocr_prompt_value,
-            height=260,
-        )
+        connection, prompts = st.tabs(["接口与模型", "提示词配置"])
+        with connection:
+            section("基础连接", "图片识别、解题和语义检索共用以下接口。", first=True)
+            left, right = st.columns(2)
+            base_url = left.text_input(
+                "接口地址（Base URL）",
+                value=config.get("AI_BASE_URL", AI_ENV_DEFAULTS["AI_BASE_URL"]),
+                placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            )
+            api_key = right.text_input(
+                "API 密钥",
+                value=config.get("AI_API_KEY", ""),
+                type="password",
+                placeholder="sk-... / dashscope_xxx",
+            )
+            section("模型分工", "解题模型留空时使用默认模型。启用语义检索需填写向量模型。")
+            recognition, solver, embedding = st.columns(3)
+            model_name = recognition.text_input(
+                "OCR / 图片识别模型",
+                value=config.get("AI_MODEL_NAME", AI_ENV_DEFAULTS["AI_MODEL_NAME"]),
+                placeholder="qwen-vl-plus",
+            )
+            solver_model = solver.text_input(
+                "解题模型",
+                value=config.get("AI_SOLVER_MODEL_NAME", AI_ENV_DEFAULTS["AI_SOLVER_MODEL_NAME"]),
+                placeholder="qwen3.6-flash",
+            )
+            embedding_model = embedding.text_input(
+                "向量模型（Embedding）",
+                value=config.get("AI_EMBEDDING_MODEL_NAME", AI_ENV_DEFAULTS["AI_EMBEDDING_MODEL_NAME"]),
+                placeholder="例如 text-embedding-v4",
+                help="留空即可继续使用精确搜索；填写后可在搜索页启用语义检索。",
+            )
+            section("文档解析", "MinerU 解析 PDF 版面、文字、公式和图片区域。未配置时，自动模式使用本地 PyMuPDF。")
+            endpoint, token = st.columns(2)
+            mineru_base_url = endpoint.text_input(
+                "MinerU 接口地址",
+                value=config.get("MINERU_API_BASE_URL", AI_ENV_DEFAULTS["MINERU_API_BASE_URL"]),
+                placeholder="https://mineru.net/api/v4",
+            )
+            mineru_token = token.text_input(
+                "MinerU API Token",
+                value=config.get("MINERU_API_TOKEN", ""),
+                type="password",
+                placeholder="可选；留空则不启用 MinerU 云端",
+                help="对应 MINERU_API_TOKEN。只在需要云端解析时填写。",
+            )
+            timeout, interval, limit = st.columns(3)
+            mineru_timeout = timeout.number_input(
+                "请求超时（秒）",
+                min_value=5,
+                max_value=600,
+                value=_setting_int("MINERU_API_TIMEOUT_SECONDS", AI_ENV_DEFAULTS["MINERU_API_TIMEOUT_SECONDS"], 5, 600),
+                step=5,
+            )
+            mineru_poll_interval = interval.number_input(
+                "轮询间隔（秒）",
+                min_value=1,
+                max_value=60,
+                value=_setting_int("MINERU_API_POLL_INTERVAL_SECONDS", AI_ENV_DEFAULTS["MINERU_API_POLL_INTERVAL_SECONDS"], 1, 60),
+                step=1,
+            )
+            mineru_poll_timeout = limit.number_input(
+                "最大等待时间（秒）",
+                min_value=30,
+                max_value=7200,
+                value=_setting_int("MINERU_API_POLL_TIMEOUT_SECONDS", AI_ENV_DEFAULTS["MINERU_API_POLL_TIMEOUT_SECONDS"], 30, 7200),
+                step=30,
+            )
+            statuses = []
+            for name, active, yes, no in (
+                ("PyMuPDF", capability_status.get("PyMuPDF", {}).get("available"), "可用", "不可用"),
+                ("OpenCV", capability_status.get("OpenCV", {}).get("available"), "可用", "未安装"),
+                ("MinerU 云端", capability_report.get("cloud_configured"), "已配置", "未配置"),
+            ):
+                state = "" if active else "off"
+                statuses.append(f'<span>{name} <b class="{state}">{yes if active else no}</b></span>')
+            st.markdown('<div class="mc-api-status">' + "".join(statuses) + '</div>', unsafe_allow_html=True)
+            with st.expander("配置文件与解析详情"):
+                st.caption(f"{env_state}：{env_path}")
+                st.caption(f"{prompt_state}：{ocr_prompt_file}")
+                st.caption(f"当前自动链路：{capability_report.get('boundary') or ''}")
+                st.caption(f"任务目录：{os.path.abspath(os.path.join(APP_ROOT, 'data', 'imports', 'pdf_jobs'))}")
+        with prompts:
+            st.caption("提示词分别保存到项目根目录的文本文件，下次调用时生效。OCR 优先读取 ocr_prompt.txt，文件缺失时使用 .env 中的 AI_OCR_PROMPT。")
+            tags, solution = st.columns(2)
+            tags_prompt = tags.text_area("难度与知识标签提示词", value=editable_prompts["tags"], height=180)
+            solution_prompt = solution.text_area("答案与解析提示词", value=editable_prompts["solution"], height=180)
+            cloze, polish = st.columns(2)
+            cloze_prompt = cloze.text_area("挖空题提示词", value=editable_prompts["cloze"], height=160)
+            exam_polish_prompt = polish.text_area("组卷意图润色提示词", value=editable_prompts["exam_polish"], height=160)
+            ocr_prompt = st.text_area("OCR 提示词（ocr_prompt.txt）", value=ocr_prompt_value, height=180)
 
-        submitted = st.form_submit_button("保存 API 配置", type="primary", use_container_width=True)
+        submitted = st.form_submit_button("保存全部配置", type="primary")
 
     if submitted:
         required_missing = []
@@ -6170,9 +6270,8 @@ def _sqlite_remove_ocr_history(index: int) -> None:
 
 
 def _render_sqlite_entry_ai_recognition_panel(entry_mode: str):
-    st.markdown("**上传图片或 PDF**")
     uploaded_files = st.file_uploader(
-        "上传图片或 PDF",
+        "上传图片或 PDF", label_visibility="collapsed",
         type=["pdf", "png", "jpg", "jpeg"],
         key="sqlite_entry_ocr_uploader",
         accept_multiple_files=True,
@@ -6181,7 +6280,7 @@ def _render_sqlite_entry_ai_recognition_panel(entry_mode: str):
     st.session_state.setdefault("sqlite_entry_clipboard_images", [])
     paste_col, clear_col = st.columns([1.3, 0.7], gap="small")
     with paste_col:
-        if st.button("📋 粘贴剪贴板首张图片", key="sqlite_entry_paste_clipboard", use_container_width=True):
+        if st.button("粘贴剪贴板图片", key="sqlite_entry_paste_clipboard", use_container_width=True):
             if not ImageGrab:
                 st.warning("当前环境不支持读取剪贴板图片。")
             else:
@@ -6221,8 +6320,6 @@ def _render_sqlite_entry_ai_recognition_panel(entry_mode: str):
     file_count = len(uploaded_files or [])
     if clipboard_count or file_count:
         st.caption(f"待识别：上传文件 {file_count} 个，剪贴板图片 {clipboard_count} 张。")
-    else:
-        st.info("请添加图片或 PDF 进行识别")
 
     pdf_uploads = [item for item in (uploaded_files or []) if os.path.splitext(item.name)[1].lower() == ".pdf"]
     image_uploads = [
@@ -6363,11 +6460,9 @@ def _render_sqlite_entry_ai_recognition_panel(entry_mode: str):
         from services.pdf_import_service import DEFAULT_JOBS_ROOT, list_pdf_import_jobs, load_pdf_import_job
 
         parser_name = preferred_document_parser()
-        st.caption(
-            "整份文档解析器：PyMuPDF（无需额外安装）"
-            if parser_name == "pymupdf"
-            else "整份文档解析器：MinerU"
-        )
+        parser_label = "PyMuPDF" if parser_name == "pymupdf" else "MinerU"
+        st.markdown(f'<div class="mc-entry-secondary">文档识别</div>'
+                    f'<div class="mc-entry-caption">解析器 · {parser_label}</div>', unsafe_allow_html=True)
         compatible_source_type = "pdf_paper" if entry_mode == "同卷试题录入" else "pdf_book" if entry_mode == "同书试题录入" else "pdf_misc"
         recent_jobs = [job for job in list_pdf_import_jobs(DEFAULT_JOBS_ROOT) if job.get("source_type") == compatible_source_type][:5]
         if recent_jobs:
@@ -6447,7 +6542,7 @@ def _render_sqlite_entry_ai_recognition_panel(entry_mode: str):
             unsafe_allow_html=True,
         )
         if st.button(
-            "🚀 解析整份文档并生成逐题草稿",
+            "解析文档并生成草稿",
             key="sqlite_entry_parse_full_document",
             type="primary",
             use_container_width=True,
@@ -7332,7 +7427,7 @@ def _render_sqlite_batch_question_card(
         st.session_state[item_prefix("solution_tex")] = normalized_tex["solution_tex"]
         st.session_state[item_prefix("tex_normalization_version")] = 2
 
-    if recognition_status != "ai_succeeded":
+    if item_extra.get("question_crop_paths") and recognition_status != "ai_succeeded":
         st.info("PyMuPDF 已完成题号和图片裁剪，题干与公式等待 AI 视觉识别。", icon="ℹ️")
 
     document_job_dir = Path(str((st.session_state.get("sqlite_draft_batch_document_job") or {}).get("job_dir") or ""))
@@ -7351,6 +7446,7 @@ def _render_sqlite_batch_question_card(
     )
 
     with st.container(border=True):
+        st.markdown('<span class="mc-entry-anchor mc-entry-review-anchor"></span>', unsafe_allow_html=True)
         title_col, ai_col = st.columns([1.45, 0.75], gap="small", vertical_alignment="center")
         with title_col:
             st.markdown(f"#### {html.escape(title_text)}")
@@ -7900,12 +7996,7 @@ def _render_sqlite_batch_question_grid(
     db_path: str,
 ) -> None:
     _install_duplicate_preview_client_script()
-    st.divider()
-    title_col, count_col = st.columns([1, 0.3], vertical_alignment="bottom")
-    with title_col:
-        st.markdown("### 逐题预览与校订")
-    with count_col:
-        st.caption(f"共 {len(preview_payloads)} 题")
+    st.markdown('<div style="height:1rem"></div>', unsafe_allow_html=True)
     position_seen: dict[tuple[str, str, str], int] = {}
     position_conflicts: dict[int, str] = {}
     for position_index, payload in enumerate(preview_payloads, start=1):
@@ -7999,71 +8090,6 @@ def render_sqlite_manual_draft_entry():
     st.markdown(
         """
         <style>
-        body:has(.mc-sqlite-draft-entry-anchor) .block-container {
-            padding-top: 0.35rem !important;
-        }
-        .mc-sqlite-entry-hero {
-            display: flex;
-            align-items: flex-end;
-            justify-content: space-between;
-            gap: 1rem;
-            margin: 0 0 0.65rem;
-            padding: 0;
-            border-radius: 0;
-            background: transparent;
-            border: 0;
-        }
-        .mc-sqlite-entry-hero h1 {
-            margin: 0;
-            color: #312e81;
-            font-size: 1.55rem;
-            line-height: 1.2;
-            font-weight: 860;
-            letter-spacing: -0.02em;
-        }
-        .mc-sqlite-entry-hero p {
-            margin: 0.22rem 0 0;
-            color: #475569;
-            font-size: 0.9rem;
-            line-height: 1.45;
-        }
-        body:has(.mc-sqlite-draft-entry-anchor) div[data-testid="stForm"] {
-            border: 0 !important;
-            border-radius: 0 !important;
-            background: transparent !important;
-            padding: 0.22rem 0 !important;
-            box-shadow: none !important;
-        }
-        body:has(.mc-sqlite-draft-entry-anchor) div[data-testid="column"]:has(.mc-sqlite-entry-rail-anchor) {
-            position: sticky;
-            top: 0.7rem;
-            align-self: flex-start;
-            z-index: 8;
-        }
-        body:has(.mc-sqlite-draft-entry-anchor) div[data-testid="stVerticalBlock"]:has(.mc-sqlite-entry-rail-anchor) {
-            padding: 0.48rem 0.14rem 0.48rem 0;
-            background: transparent;
-            border: 0;
-            box-shadow: none;
-        }
-        body:has(.mc-sqlite-draft-entry-anchor) div[data-testid="column"]:has(.mc-sqlite-entry-preview-anchor) > div[data-testid="stVerticalBlock"] {
-            position: sticky;
-            top: 0.7rem;
-            padding: 0.14rem 0 0.14rem 0.12rem;
-            border-radius: 0;
-            background: transparent;
-            border: 0;
-            box-shadow: none;
-        }
-        body:has(.mc-sqlite-draft-entry-anchor) div[data-testid="column"]:has(.mc-sqlite-entry-rail-anchor),
-        body:has(.mc-sqlite-draft-entry-anchor) div[data-testid="column"]:has(.mc-sqlite-entry-preview-anchor) {
-            overflow: visible !important;
-        }
-        body:has(.mc-sqlite-draft-entry-anchor) div[data-testid="column"]:has(.mc-sqlite-entry-rail-anchor) > div,
-        body:has(.mc-sqlite-draft-entry-anchor) div[data-testid="column"]:has(.mc-sqlite-entry-preview-anchor) > div {
-            max-height: none !important;
-            overflow: visible !important;
-        }
         .mc-sqlite-entry-section {
             margin: 0.76rem 0 0.46rem;
             color: #1f2937;
@@ -8205,17 +8231,8 @@ def render_sqlite_manual_draft_entry():
         st.warning(f"未找到正式数据库：{db_path}")
         return
 
-    st.markdown(
-        """
-        <div class="mc-sqlite-entry-hero">
-            <div>
-                <h1>✍️ 录入问题</h1>
-                <p>面向新版 SQLite 题库的草稿录入工作台；先进入待审核草稿，不直接改正式题库，也不改旧 .tex 文件。</p>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    from components import entry_layout
+    entry_layout.header()
     render_surface_quick_actions("sqlite-entry", search_mode="entry")
     render_advanced_search_floating_panel()
 
@@ -8297,31 +8314,15 @@ def render_sqlite_manual_draft_entry():
     if st.session_state.get("sqlite_draft_entry_mode") not in SQLITE_DRAFT_ENTRY_MODES:
         st.session_state["sqlite_draft_entry_mode"] = "批量试题录入"
 
-    current_entry_mode = st.session_state.get("sqlite_draft_entry_mode", "批量试题录入")
-    entry_columns = [1.0, 1.15, 1.35]
-    left_col, form_col, preview_col = st.columns(entry_columns, gap="medium")
-    with left_col:
-        st.markdown('<span class="mc-sqlite-entry-rail-anchor"></span>', unsafe_allow_html=True)
-        st.markdown("##### 录入方式")
-        mode_button_cols = st.columns(3, gap="small")
-        for mode_col, mode_value in zip(mode_button_cols, SQLITE_DRAFT_ENTRY_MODES):
-            with mode_col:
-                if st.button(
-                    mode_value,
-                    key=f"sqlite_entry_mode_button_{mode_value}",
-                    type="primary" if current_entry_mode == mode_value else "secondary",
-                    use_container_width=True,
-                ):
-                    st.session_state["sqlite_draft_entry_mode"] = mode_value
-                    st.rerun()
-        entry_mode = st.session_state.get("sqlite_draft_entry_mode", "批量试题录入")
-        mode_help = {
-            "批量试题录入": "适合粘贴多题 TeX；优先识别分隔符或 problem 环境。",
-            "同卷试题录入": "多题共享同一试卷来源，题号优先从 problem 头读取。",
-            "同书试题录入": "多题共享同一教材、页码和栏目，后续可转为教材来源关系。",
-            "PDF 导入草稿": "上传 PDF，核对页面切分结果并逐题校订；所有内容只保存在本地任务目录。",
-        }
-        st.caption(mode_help.get(entry_mode, ""))
+    st.session_state.setdefault("sqlite_entry_mode_picker", st.session_state["sqlite_draft_entry_mode"])
+    entry_mode = entry_layout.modes(SQLITE_DRAFT_ENTRY_MODES)
+    st.session_state["sqlite_draft_entry_mode"] = entry_mode
+    with st.container():
+        st.markdown('<span class="mc-entry-columns" hidden></span>', unsafe_allow_html=True)
+        left_col, form_col, preview_col = st.columns([1, 1.13, 1.4], gap="medium")
+    with left_col.container(border=True):
+        entry_layout.mark("upload")
+        entry_layout.section("01", "图片与 PDF", "可上传文件或粘贴图片，已有 TeX 可直接填写。")
         if entry_mode != "PDF 导入草稿":
             _render_sqlite_entry_ai_recognition_panel(entry_mode)
             if entry_mode == "单题录入":
@@ -8338,7 +8339,8 @@ def render_sqlite_manual_draft_entry():
 
     submitted = False
     batch_submitted = False
-    with form_col:
+    with form_col.container(border=True):
+        entry_layout.mark("source")
         if entry_mode == "单题录入":
             st.markdown("### 📝 单题详情")
             is_book_source = bool(book_source_code(st.session_state.get("sqlite_draft_source_kind", "")))
@@ -8467,7 +8469,7 @@ def render_sqlite_manual_draft_entry():
                 st.text_area("资源路径", key="sqlite_draft_asset_lines", height=82, label_visibility="collapsed")
             submitted = st.button("保存为 SQLite 草稿", key="sqlite_draft_single_submit", type="primary", use_container_width=True)
         else:
-            st.markdown('<div class="mc-sqlite-entry-section">共同来源</div>', unsafe_allow_html=True)
+            entry_layout.section("02", "来源信息", "本批题目共用以下信息，可在校订时逐题调整。")
             if entry_mode == "批量试题录入":
                 source_kind_col, batch_year_col = st.columns([1.1, 1.0], gap="small")
                 with source_kind_col:
@@ -8475,29 +8477,18 @@ def render_sqlite_manual_draft_entry():
                 with batch_year_col:
                     st.text_input("年份 / 册次", key="sqlite_draft_batch_year")
             else:
-                st.markdown(
-                    "<div class='mc-sqlite-entry-help'>"
-                    + (
-                        "本模式下来源类型固定为试卷，多题共享年份、卷别和试卷名称。"
-                        if entry_mode == "同卷试题录入"
-                        else "多题共享书目，页码、栏目和题号可逐题设置。"
-                    )
-                    + "</div>",
-                    unsafe_allow_html=True,
-                )
                 st.text_input("年份 / 册次", key="sqlite_draft_batch_year")
             if entry_mode != "同书试题录入":
                 series_options = _editable_paper_type_options()
                 current_series = st.session_state.get("sqlite_draft_batch_paper_series", "G")
                 if current_series not in series_options:
                     st.session_state["sqlite_draft_batch_paper_series"] = "G" if "G" in series_options else series_options[0]
-                source_row_1, source_row_2, source_row_3 = st.columns([0.95, 0.95, 1.3], gap="small")
+                source_row_1, source_row_2 = st.columns([1.1, 1], gap="small")
                 with source_row_1:
                     st.selectbox("卷别代码", series_options, key="sqlite_draft_batch_paper_series", format_func=lambda value: f"{value} ({PAPER_TYPES.get(value, value)})")
                 with source_row_2:
                     st.selectbox("文理 / 新高考", ["新高考", "文科", "理科", "不区分"], key="sqlite_draft_batch_track")
-                with source_row_3:
-                    st.text_input("试卷 / 来源名称", key="sqlite_draft_batch_source_name")
+                st.text_input("试卷 / 来源名称", key="sqlite_draft_batch_source_name", placeholder="填写试卷或来源名称")
                 batch_source_kind = (
                     st.session_state.get("sqlite_draft_batch_source_kind", "")
                     if entry_mode == "批量试题录入"
@@ -8518,7 +8509,7 @@ def render_sqlite_manual_draft_entry():
                         "paper_name": "sqlite_draft_batch_source_name",
                     },
                 )
-                st.multiselect("共同知识板块（可选）", SUBJECTS, key="sqlite_draft_batch_topics")
+                st.multiselect("共同知识板块（可选）", SUBJECTS, key="sqlite_draft_batch_topics", placeholder="可选择多个知识板块")
                 if st.session_state.get("sqlite_draft_batch_source_kind") == "专题":
                     topic_meta_col_1, topic_meta_col_2, topic_meta_col_3 = st.columns([1.1, 1.1, 1.6], gap="small")
                     with topic_meta_col_1:
@@ -8531,40 +8522,40 @@ def render_sqlite_manual_draft_entry():
             else:
                 st.selectbox("来源类型", tuple(BOOK_SOURCE_CODES.values()), format_func=format_source_kind, key="sqlite_draft_book_source_kind")
                 st.text_input("书名", key="sqlite_draft_batch_source_name")
-                st.caption("页码、栏目和题号在右侧逐题设置，不会错误地套用到整本书。")
+
 
             if entry_mode == "批量试题录入":
-                st.markdown('<div class="mc-sqlite-entry-section">批量默认字段</div>', unsafe_allow_html=True)
-                default_type_col, default_diff_col = st.columns([1.25, 0.9], gap="small")
-                with default_type_col:
-                    st.selectbox(
-                        "默认题型",
-                        type_options,
-                        key="sqlite_draft_batch_question_type_id",
-                        format_func=lambda value: type_name_by_id.get(value, str(value)),
-                    )
-                with default_diff_col:
-                    st.selectbox("默认难度", ["未设置", 1, 2, 3, 4, 5], key="sqlite_draft_batch_difficulty")
-                st.text_input("默认标签（逗号或换行分隔）", key="sqlite_draft_batch_tags_text")
-                st.text_area("默认备注", key="sqlite_draft_batch_note", height=62)
-                show_batch_asset_panel = st.toggle("添加图片 / 附件草稿路径", key="sqlite_draft_batch_show_assets_panel")
-                if show_batch_asset_panel:
-                    st.markdown(
-                        "<div class='mc-sqlite-entry-asset-toggle-note'>批量模式下这里作为共同附件草稿；逐题图片建议后续在审核区补录。每行同样支持 <code>role | 文件路径 | 命名 | 说明</code>。</div>",
-                        unsafe_allow_html=True,
-                    )
-                    st.text_area("资源路径", key="sqlite_draft_batch_asset_lines", height=82, label_visibility="collapsed")
-            else:
-                st.caption("右侧每道题分别设置题号、知识板块、题型、难度、标签、备注和题目内容。")
-            with preview_col:
-                st.markdown('<span class="mc-sqlite-batch-tex-anchor"></span>', unsafe_allow_html=True)
-                st.markdown("### TeX 内容")
+                with st.expander("批量默认设置", expanded=False):
+                    default_type_col, default_diff_col = st.columns([1.25, 0.9], gap="small")
+                    with default_type_col:
+                        st.selectbox(
+                            "默认题型",
+                            type_options,
+                            key="sqlite_draft_batch_question_type_id",
+                            format_func=lambda value: type_name_by_id.get(value, str(value)),
+                        )
+                    with default_diff_col:
+                        st.selectbox("默认难度", ["未设置", 1, 2, 3, 4, 5], key="sqlite_draft_batch_difficulty")
+                    st.text_input("默认标签（逗号或换行分隔）", key="sqlite_draft_batch_tags_text")
+                    st.text_area("默认备注", key="sqlite_draft_batch_note", height=62)
+                    show_batch_asset_panel = st.toggle("添加图片 / 附件草稿路径", key="sqlite_draft_batch_show_assets_panel")
+                    if show_batch_asset_panel:
+                        st.markdown(
+                            "<div class='mc-sqlite-entry-asset-toggle-note'>批量模式下这里作为共同附件草稿；逐题图片建议后续在审核区补录。每行同样支持 <code>role | 文件路径 | 命名 | 说明</code>。</div>",
+                            unsafe_allow_html=True,
+                        )
+                        st.text_area("资源路径", key="sqlite_draft_batch_asset_lines", height=82, label_visibility="collapsed")
+            with preview_col.container(border=True):
+                entry_layout.mark("tex")
+                entry_layout.section("03", "TeX 内容", "支持多个 problem 环境，或用 ---文件名.tex--- 分隔。")
                 st.text_area(
                     "批量 TeX 内容",
                     key="sqlite_draft_batch_text",
-                    height=430,
-                    placeholder="可粘贴多个完整 problem；也支持 ---xxx.tex--- 分隔格式。",
+                    height=310,
+                    label_visibility="collapsed",
+                    placeholder="在这里输入或粘贴题目 TeX…",
                 )
+                st.markdown('<div class="mc-entry-note">输入后点击框外或按 Ctrl + Enter，在下方核对题目、答案和解析。</div>', unsafe_allow_html=True)
                 batch_submitted = False
 
     if submitted:
@@ -8693,8 +8684,8 @@ def render_sqlite_manual_draft_entry():
             if st.session_state.get("sqlite_draft_batch_document_job"):
                 _render_sqlite_document_ai_queue(entry_mode)
             if preview_payloads:
-                st.markdown("### 草稿审核与逐题确认")
-                st.caption("以下内容仍是本地导入草稿；逐题核对、标记跳过或单独录入后，再点击下方按钮写入正式题库。")
+                st.markdown(f'<div class="mc-entry-review">逐题校订<span>{len(preview_payloads)} 道题</span></div>'
+                            '<div class="mc-entry-caption">请先逐题核对。以下批量操作会将符合条件的题目录入正式题库。</div>', unsafe_allow_html=True)
                 batch_action_col, clean_action_col, similar_action_col = st.columns(3, gap="small")
                 with batch_action_col:
                     import_all_pending = st.button(
@@ -8775,7 +8766,7 @@ def render_sqlite_manual_draft_entry():
                     db_path=db_path,
                 )
             else:
-                st.info("录入或解析题目后，这里会显示两列逐题校订区。")
+                st.markdown('<div class="mc-entry-empty"><strong>逐题校订</strong>上传并解析文件或粘贴 TeX 后，题目会显示在这里。核对后再录入题库。</div>', unsafe_allow_html=True)
         except Exception as exc:
             st.warning(f"逐题校订区加载失败：{exc}")
         return
@@ -11580,26 +11571,30 @@ def _topic_collection_edit_link_dialog(db_path: str, row: dict):
             st.error(f"操作失败：{exc}")
 
 
-def _topic_collection_question_card(db_path: str, row: dict, db_token) -> None:
+def _topic_collection_question_card(db_path, row, db_token, position, show_answers):
     question_id = str(row["question_id"])
     with st.container(border=True):
-        heading, action = st.columns([4, 1.2], gap="medium", vertical_alignment="center")
+        st.markdown('<span class="mc-topic-marker mc-topic-question"></span>', unsafe_allow_html=True)
+        heading, action = st.columns([5, 1], gap="small", vertical_alignment="center")
         with heading:
-            source = _topic_collection_question_source(row)
+            source = html.escape(_topic_collection_question_source(row))
+            group = html.escape(str(row.get("group_name") or "默认分组"))
             st.markdown(
-                f'<div class="mc-topic-dialog-preview-title">{html.escape(source)} · {html.escape(question_id)}</div>',
+                f'<div class="mc-topic-dialog-preview-title">第 {position} 题　{source}</div>'
+                f'<span class="mc-topic-tag">{group}</span><small>{html.escape(question_id)}　·　排序 {int(row.get("sort_order") or 0)}</small>',
                 unsafe_allow_html=True,
             )
-            details = [f"{row.get('group_name') or '默认分组'} · 排序 {row.get('sort_order') or 0}"]
             if row.get("topic_note"):
-                details.append(str(row["topic_note"]))
-            st.caption(" · ".join(details))
+                st.caption(str(row["topic_note"]))
         with action:
-            if st.button("编辑收录信息", key=_topic_collection_key("edit_row", row["topic_question_id"]), use_container_width=True):
+            if st.button("编辑收录", key=_topic_collection_key("edit_row", row["topic_question_id"]), use_container_width=True):
                 _topic_collection_edit_link_dialog(db_path, row)
         try:
             payload = _db_preview_question_payload(db_path, question_id, db_token)
-            render_question_preview(payload["legacy_tex"], show_title=False, prepared_markdown=payload["preview_markdown"])
+            if show_answers:
+                render_question_preview(payload["legacy_tex"], show_title=False, prepared_markdown=payload["preview_markdown"])
+            else:
+                _render_library_question_stem(payload["question"], payload["bundle"]["assets"])
         except Exception as exc:
             st.error(f"读取题目失败：{exc}")
 
@@ -11821,55 +11816,97 @@ def _topic_collection_render_css():
     st.markdown(
         """
         <style>
-        .mc-topic-page-anchor,
-        .mc-topic-sidebar-anchor {
-            display: none !important;
+        body:has(.mc-topic-page-anchor) :is([data-testid="stAppViewBlockContainer"], .main .block-container) {
+            padding-top:1.5rem!important;
+            padding-right:7rem!important;
         }
-        body:has(.mc-topic-page-anchor) .main .block-container {
-            padding-top: 1.05rem !important;
+        @media (max-width:800px) {
+            body:has(.mc-topic-page-anchor) :is([data-testid="stAppViewBlockContainer"], .main .block-container) {
+                padding-right:1rem!important;
+            }
+            body:has(.mc-topic-page-anchor) .element-container:has(.mc-exam-basket-collapsed-anchor) + .element-container {
+                top:auto!important;bottom:8.6rem!important;
+            }
+            #mc-floating-actions-topic {top:auto!important;bottom:1.3rem!important;transform:none!important;}
         }
-        div[data-testid="stHorizontalBlock"]:has(> :is([data-testid="column"], [data-testid="stColumn"]) .mc-topic-sidebar-anchor) {
-            align-items: flex-start !important;
-            gap: 1rem !important;
+        [data-testid="stVerticalBlock"]:has(> .element-container .mc-topic-page-anchor) {gap:0!important;}
+        [data-testid="stHorizontalBlock"]:has(.mc-topic-title) {margin-bottom:1.3rem;}
+        [data-testid="stHorizontalBlock"]:has(.mc-topic-title) button[kind="primary"],
+        [data-testid="stHorizontalBlock"]:has(.mc-topic-panel-title) button[kind="primary"] {
+            background:#6846b1!important;color:white!important;border-color:#6846b1!important;
+            box-shadow:0 3px 7px #55359318!important;
         }
-        div[data-testid="stHorizontalBlock"]:has(> :is([data-testid="column"], [data-testid="stColumn"]) .mc-topic-sidebar-anchor) > div:first-child {
-            flex: 0 0 22rem !important;
-            max-width: 22rem !important;
-            min-width: 0 !important;
+        [data-testid="stHorizontalBlock"]:has(.mc-topic-title) button[kind="primary"] p,
+        [data-testid="stHorizontalBlock"]:has(.mc-topic-panel-title) button[kind="primary"] p {color:white!important;}
+        [data-testid="stHorizontalBlock"]:has(.mc-topic-title) button[kind="primary"]:hover,
+        [data-testid="stHorizontalBlock"]:has(.mc-topic-panel-title) button[kind="primary"]:hover {background:#58399d!important;}
+        .mc-topic-directory-count {margin:.25rem 0 .5rem;}
+        [data-testid="stVerticalBlock"]:has(> .element-container .mc-topic-directory) .mc-topic-panel-title {margin-bottom:.45rem;}
+        .element-container:has(.mc-topic-question) + [data-testid="stHorizontalBlock"] {
+            border-bottom:1px solid var(--mc-border,#e9e4f3);padding-bottom:.7rem;
         }
-        div[data-testid="stHorizontalBlock"]:has(> :is([data-testid="column"], [data-testid="stColumn"]) .mc-topic-sidebar-anchor) > div {
-            min-width: 0 !important;
+        [data-testid="stVerticalBlock"]:has(> .element-container .mc-topic-question) > .element-container:has(.mc-question-preview-anchor) {display:none!important}
+        .element-container:has(.mc-topic-summary) + [data-testid="stHorizontalBlock"] button {
+            background:#faf8ff!important;color:#58399d!important;
         }
-        .mc-topic-title {
-            margin: 0.1rem 0 0.18rem;
-            color: #111827;
-            font-size: clamp(1.55rem, 2.2vw, 2.05rem);
-            line-height: 1.18;
-            font-weight: 830;
-            letter-spacing: -0.025em;
+        .element-container:has(.mc-topic-marker),.element-container:has(.mc-topic-page-anchor) {display:none!important}
+        .mc-topic-title {display:flex;align-items:center;gap:.75rem;font-size:1.95rem;font-weight:750;letter-spacing:-.03em;color:var(--mc-text,#252338)}
+        .mc-topic-title span {display:grid;place-items:center;width:2.6rem;height:2.6rem;border-radius:.75rem;color:#6943b8;background:#eae3ff}
+        .mc-topic-panel-title {display:flex;align-items:center;justify-content:space-between;font-weight:700;font-size:1.1rem;color:var(--mc-text,#252338)}
+        .mc-topic-path,.mc-topic-directory-count {font-size:.83rem;font-weight:600;color:#776994;}
+        .mc-topic-name {display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;font-size:1.55rem;font-weight:750;line-height:1.55;overflow-wrap:anywhere}
+        .mc-topic-name span,.mc-topic-tag {font-size:.83rem;line-height:1.6;padding:.12rem .6rem;background:#eee9fb;color:#6541b2;border-radius:6px;font-weight:650}
+        .mc-topic-tag {display:inline-block;margin-right:.55rem}
+        .mc-topic-tag + small {font-weight:500;color:#746d8a;font-size:.85rem}
+        .mc-topic-zero {text-align:center;line-height:2;padding:2.35rem 1rem;border-radius:14px;color:#746d8a;background:rgba(255,255,255,.54);border:1px dashed #cec4e3;font-size:.93rem}
+        .mc-topic-zero strong {font-size:1.08rem;color:#423953;}
+        [data-testid="stVerticalBlockBorderWrapper"]:has(>div>[data-testid="stVerticalBlock"]>.element-container .mc-topic-marker){
+            border:1px solid var(--mc-border,#ded7ed)!important;border-radius:15px!important;
+            padding:1.1rem 1.25rem!important;background:var(--mc-surface,#fff)!important;
+            box-shadow:0 3px 12px #35225205;
         }
-        .mc-topic-subtitle {
-            margin: 0 0 0.85rem;
-            color: #6b7280;
-            font-size: 0.92rem;
-            line-height: 1.55;
+        [data-testid="stVerticalBlock"]:has(> .element-container .mc-topic-directory) {gap:.82rem!important;}
+        [data-testid="stVerticalBlock"]:has(> .element-container .mc-topic-summary) {gap:.62rem!important;}
+        [data-testid="stVerticalBlock"]:has(> .element-container .mc-topic-summary) > [data-testid="stHorizontalBlock"]:last-child {
+            border-top:1px solid #eae6f3;padding-top:.75rem;
         }
-        .mc-topic-panel-title {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 0.8rem;
-            margin-bottom: 0.66rem;
-            color: #1f2937;
-            font-size: 1.05rem;
-            line-height: 1.25;
-            font-weight: 820;
+        body:has(.mc-topic-page-anchor) [data-testid="stHorizontalBlock"]:has(.mc-topic-directory){
+            gap:1.35rem!important;align-items:flex-start!important;
         }
-        .mc-topic-panel-title span {
-            color: #6d28d9;
-            font-size: 0.82rem;
-            font-weight: 760;
-            text-align: right;
+        [data-testid="stHorizontalBlock"]:has(.mc-topic-directory)>div:first-child {flex:0 0 clamp(260px,21vw,344px)!important;min-width:0!important;}
+        @media(min-width:1051px) {
+            [data-testid="stHorizontalBlock"]:has(.mc-topic-directory)>div:first-child {position:sticky;top:1rem;}
+        }
+        [data-testid="stHorizontalBlock"]:has(.mc-topic-directory)>div:nth-child(2) {flex:1 1 0!important;min-width:0!important;}
+        [role="radiogroup"]:is([aria-label="选择专题"],[aria-label="收录方式"]) label>div:first-child{
+            position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);
+        }
+        [role="radiogroup"][aria-label="选择专题"] {gap:.4rem!important;max-height:55vh;overflow-y:auto;overflow-x:hidden}
+        [role="radiogroup"][aria-label="选择专题"] label {
+            width:100%;box-sizing:border-box;padding:.68rem .85rem!important;margin:0!important;
+            border-radius:9px;border:1px solid transparent;transition:background .16s;
+        }
+        [role="radiogroup"][aria-label="选择专题"] label:hover {background:#f5f2fe}
+        [role="radiogroup"][aria-label="选择专题"] label:has(input:checked){
+            background:#efebff;border-color:#e4ddff;box-shadow:inset 3px 0 #7351c1;
+        }
+        [role="radiogroup"][aria-label="选择专题"] label:has(input:checked) p,
+        [role="radiogroup"][aria-label="收录方式"] label:has(input:checked) p {color:#59349e!important;font-weight:700}
+        [role="radiogroup"][aria-label="收录方式"] {background:#f4f1fa;gap:3px!important;border-radius:10px;width:fit-content;padding:4px}
+        [role="radiogroup"][aria-label="收录方式"] label {padding:.38rem .95rem!important;margin:0!important;border-radius:7px}
+        [role="radiogroup"][aria-label="收录方式"] label:has(input:checked) {background:white;box-shadow:0 1px 4px #4c36791c}
+        [role="radiogroup"]:is([aria-label="选择专题"],[aria-label="收录方式"]) label:has(input:focus-visible) {outline:2px solid #7556c6;outline-offset:-2px}
+        [data-testid="stVerticalBlock"]:has(>.element-container .mc-topic-marker) button[kind="primary"] {
+            background:#6945b6!important;border-color:#6945b6!important;color:white!important;box-shadow:none!important;
+        }
+        [data-testid="stVerticalBlock"]:has(>.element-container .mc-topic-marker) button[kind="primary"] p {color:inherit!important}
+        [data-testid="stVerticalBlock"]:has(>.element-container .mc-topic-marker) button[kind="primary"]:hover{background:#58399d!important}
+        [data-testid="stVerticalBlock"]:has(>.element-container .mc-topic-marker) button:disabled {opacity:.58}
+        @media(max-width:1050px) {
+            [data-testid="stHorizontalBlock"]:has(.mc-topic-directory){flex-wrap:wrap!important;}
+            [data-testid="stHorizontalBlock"]:has(.mc-topic-directory)>div:nth-child(n){flex:1 0 100%!important;width:100%!important;}
+            [role="radiogroup"][aria-label="选择专题"] {flex-direction:row;flex-wrap:wrap;max-height:170px;}
+            [role="radiogroup"][aria-label="选择专题"] label {width:auto;}
         }
         .mc-topic-kv-row {
             display: flex;
@@ -11951,15 +11988,6 @@ def _topic_collection_render_css():
             font-size: 1rem;
             font-weight: 820;
         }
-        @media (max-width: 1100px) {
-            div[data-testid="stHorizontalBlock"]:has(> :is([data-testid="column"], [data-testid="stColumn"]) .mc-topic-sidebar-anchor) {
-                flex-wrap: wrap !important;
-            }
-            div[data-testid="stHorizontalBlock"]:has(> :is([data-testid="column"], [data-testid="stColumn"]) .mc-topic-sidebar-anchor) > div {
-                flex: 1 0 100% !important;
-                max-width: 100% !important;
-            }
-        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -11967,32 +11995,15 @@ def _topic_collection_render_css():
 
 
 def page_topic_collection():
-    from services.book_service import BookListFilters, list_book_questions, list_book_sections, list_books
     from services.database_service import DEFAULT_DATABASE_PATH
-    from services.export_service import export_topic_to_tex, source_export_default_filename
-    from services.paper_service import PaperListFilters, list_paper_questions, list_paper_years, list_papers
     from services.schema_migration_service import migration_status
-    from services.topic_service import (
-        TopicListFilters,
-        add_questions_to_topic,
-        count_topic_questions,
-        get_topic,
-        list_topic_groups,
-        list_topic_modules,
-        list_topic_questions,
-        list_topics,
-        resolve_question_lookups,
-        upsert_topic,
-    )
+    from components.topic_collection import render
+    import sqlite3
 
     db_path = DEFAULT_DATABASE_PATH
     _topic_collection_render_css()
-    st.markdown('<span class="mc-topic-page-anchor"></span><div class="mc-topic-title">📚 专题收录</div>', unsafe_allow_html=True)
-    st.markdown(
-        "<div class='mc-topic-subtitle'>建立专题、分组收录题目、维护导出引言，并从 SQLite 生成专题 TeX。</div>",
-        unsafe_allow_html=True,
-    )
-
+    st.markdown('<span class="mc-topic-page-anchor"></span>', unsafe_allow_html=True)
+    render_surface_quick_actions("topic")
     if not os.path.exists(db_path):
         st.error("未找到 SQLite 正式库。请先在工具箱 → 本地维护与升级中初始化本地数据库。")
         return
@@ -12008,353 +12019,13 @@ def page_topic_collection():
         st.info(f"未能读取 schema 迁移状态：{exc}")
 
     try:
-        modules = list_topic_modules(db_path)
-    except Exception as exc:
-        st.error(f"读取专题模块失败：{exc}")
-        return
-
-    pending_topic_id = st.session_state.pop("topic_collection_pending_topic_id", "")
-    if pending_topic_id:
-        st.session_state["topic_collection_selected_topic_id"] = pending_topic_id
-    left_col, info_col, export_col = st.columns([1.06, 1.9, 0.8], gap="large")
-    with left_col:
-        st.markdown(
-            '<span class="mc-topic-sidebar-anchor"></span><div class="mc-topic-panel-title">专题目录</div>',
-            unsafe_allow_html=True,
-        )
-        if st.button("新建专题", key="topic_collection_new_topic", type="primary", use_container_width=True):
-            st.session_state["topic_collection_selected_topic_id"] = ""
-            st.session_state["topic_collection_new_mode"] = True
-            st.rerun()
-
-        module_options = ["全部模块"] + [str(item.get("module_id")) for item in modules]
-        module_label = {"全部模块": "全部模块"}
-        module_label.update({str(item.get("module_id")): f"{item.get('name') or '未命名'} · {item.get('question_link_count') or 0} 题" for item in modules})
-        module_filter = st.selectbox(
-            "筛选大专题",
-            module_options,
-            key="topic_collection_module_filter",
-            format_func=lambda value: module_label.get(value, value),
-        )
-        keyword = st.text_input("搜索专题", key="topic_collection_keyword", placeholder="输入专题名称 / 文件名")
-        filters = TopicListFilters(
-            module_id="" if module_filter == "全部模块" else module_filter,
-            keyword=keyword.strip(),
-            limit=200,
-            offset=0,
-        )
-        try:
-            topics = list_topics(db_path, filters)
-        except Exception as exc:
-            st.error(f"读取专题失败：{exc}")
-            topics = []
-
-        topic_ids = [str(item.get("topic_id")) for item in topics if item.get("topic_id")]
-        creating_new_topic = bool(st.session_state.get("topic_collection_new_mode"))
-        if topic_ids and not creating_new_topic and st.session_state.get("topic_collection_selected_topic_id") not in topic_ids:
-            st.session_state["topic_collection_selected_topic_id"] = topic_ids[0]
-        if topic_ids and not creating_new_topic:
-            selected = st.selectbox(
-                "选择专题",
-                topic_ids,
-                key="topic_collection_selected_topic_id",
-                format_func=lambda value: _topic_collection_label(next((item for item in topics if item.get("topic_id") == value), {"topic_id": value})),
-            )
-            st.session_state["topic_collection_new_mode"] = False
-            selected_preview = next((item for item in topics if item.get("topic_id") == selected), {})
-            st.markdown(
-                f"""
-                <div class="mc-topic-kv-row">
-                    <span class="mc-topic-pill purple">{html.escape(str(selected_preview.get('module_name') or '未分类专题'))}</span>
-                    <span class="mc-topic-pill blue">{int(selected_preview.get('question_link_count') or 0)} 题</span>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-        elif creating_new_topic:
-            st.info("填写专题信息后保存。")
-        else:
-            st.markdown("<div class='mc-topic-empty'>暂无匹配专题。可以点击“新建专题”。</div>", unsafe_allow_html=True)
-
-    selected_topic_id = str(st.session_state.get("topic_collection_selected_topic_id") or "")
-    new_mode = bool(st.session_state.get("topic_collection_new_mode")) or not selected_topic_id
-    selected_topic = {}
-    if selected_topic_id and not new_mode:
-        try:
-            selected_topic = get_topic(db_path, selected_topic_id)
-        except Exception as exc:
-            st.error(f"载入专题失败：{exc}")
-            selected_topic = {}
-
-    with info_col:
-        st.markdown(
-            '<div class="mc-topic-panel-title">专题信息</div>',
-            unsafe_allow_html=True,
-        )
-        form_scope = "new" if new_mode else selected_topic_id
-        with st.form(key=_topic_collection_key("topic_form", form_scope), clear_on_submit=False):
-            top_a, top_b, top_c = st.columns([1.1, 1.25, 1.1], gap="small")
-            with top_a:
-                module_name = st.text_input(
-                    "大专题",
-                    value=str(selected_topic.get("module_name") or ""),
-                    key=_topic_collection_key("module_name", form_scope),
-                    placeholder="例如：函数 / 不等式 / 自定义专题目录",
-                )
-            with top_b:
-                topic_name = st.text_input(
-                    "专题名称",
-                    value=str(selected_topic.get("name") or ""),
-                    key=_topic_collection_key("topic_name", form_scope),
-                    placeholder="例如：复习：不等式",
-                )
-            with top_c:
-                topic_file_name = st.text_input(
-                    "文件名称",
-                    value=str(selected_topic.get("file_name") or ""),
-                    key=_topic_collection_key("file_name", form_scope),
-                    placeholder="例如：RV-Inequality.tex",
-                )
-            desc_col, note_col = st.columns([1.25, 1], gap="small")
-            with desc_col:
-                topic_description = st.text_input(
-                    "说明",
-                    value=str(selected_topic.get("description") or ""),
-                    key=_topic_collection_key("description", form_scope),
-                    placeholder="可选",
-                )
-            with note_col:
-                export_note = st.text_input(
-                    "导出备注",
-                    value=str(selected_topic.get("export_note") or ""),
-                    key=_topic_collection_key("export_note", form_scope),
-                    placeholder="可选，写入专题元信息",
-                )
-            submitted = st.form_submit_button("保存专题信息", type="primary", use_container_width=True)
-        if submitted:
-            try:
-                topic = upsert_topic(
-                    db_path,
-                    module_name=module_name,
-                    name=topic_name,
-                    file_name=topic_file_name,
-                    description=topic_description,
-                    problem_intro_tex=selected_topic.get("problem_intro_tex") or "",
-                    answer_intro_tex=selected_topic.get("answer_intro_tex") or "",
-                    export_note=export_note,
-                )
-                st.session_state["topic_collection_pending_topic_id"] = topic["topic_id"]
-                st.session_state["topic_collection_new_mode"] = False
-                record_operation("topic_collection_upsert", details=f"{topic.get('topic_id')} {topic.get('name')}")
-                st.toast("专题信息已保存", icon="✅")
-                st.rerun()
-            except Exception as exc:
-                st.error(f"保存专题失败：{exc}")
-
-    topic_id = str(selected_topic.get("topic_id") or "")
-    with export_col:
-        st.markdown('<div class="mc-topic-panel-title">引言与导出</div>', unsafe_allow_html=True)
-        if not topic_id:
-            st.caption("保存专题后可编辑引言和导出。")
-        else:
-            problem_intro_done = "已填写" if str(selected_topic.get("problem_intro_tex") or "").strip() else "未填写"
-            answer_intro_done = "已填写" if str(selected_topic.get("answer_intro_tex") or "").strip() else "未填写"
-            if st.button(f"编辑试题引言 · {problem_intro_done}", key=_topic_collection_key("problem_intro", topic_id), use_container_width=True):
-                _topic_collection_intro_dialog(topic_id, "problem_intro_tex")
-            if st.button(f"编辑答案引言 · {answer_intro_done}", key=_topic_collection_key("answer_intro", topic_id), use_container_width=True):
-                _topic_collection_intro_dialog(topic_id, "answer_intro_tex")
-
-            export_dir = os.path.join(BASE_DIR, "exports", "topic_collection_exports", datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
-            if st.button("生成专题 TeX", key=_topic_collection_key("export", topic_id), type="primary", use_container_width=True):
-                try:
-                    ensure_dir(export_dir)
-                    filename = source_export_default_filename("topic", selected_topic)
-                    output_path = os.path.join(export_dir, filename)
-                    result = export_topic_to_tex(db_path, topic_id, output_path, project_root=APP_ROOT, resolve_questionassets=True)
-                    with open(output_path, "r", encoding="utf-8") as file_obj:
-                        tex_data = file_obj.read()
-                    result.update({"tex_data": tex_data, "file_name": filename, "output_path": output_path})
-                    st.session_state[_topic_collection_key("last_export", topic_id)] = result
-                    record_operation("topic_collection_export", details=_db_preview_relative_path(output_path))
-                    st.toast("专题 TeX 已生成", icon="✅")
-                except Exception as exc:
-                    st.error(f"导出失败：{exc}")
-            last_export = st.session_state.get(_topic_collection_key("last_export", topic_id)) or {}
-            if last_export:
-                st.success(f"已导出 {last_export.get('question_count') or 0} 题")
-                st.download_button(
-                    "下载专题 TeX",
-                    data=last_export.get("tex_data") or "",
-                    file_name=last_export.get("file_name") or "topic_export.tex",
-                    mime="text/x-tex",
-                    key=_topic_collection_key("download", topic_id, last_export.get("file_name")),
-                    use_container_width=True,
-                )
-
-    if not topic_id:
-        return
-
-    groups = list_topic_groups(db_path, topic_id)
-    total_questions = count_topic_questions(db_path, topic_id)
-    group_options = _topic_collection_group_options(groups)
-    with st.container():
-        st.markdown("<div class='mc-topic-panel-title'>添加题目</div>", unsafe_allow_html=True)
-        target_group_col, target_note_col, target_search_col = st.columns([0.74, 1.18, 0.88], gap="small")
-        with target_group_col:
-            target_group_pick = st.selectbox("目标分组", group_options, key=_topic_collection_key("target_group", topic_id))
-            target_group = _topic_collection_group_value(target_group_pick)
-        with target_note_col:
-            target_note = st.text_input("收录备注", key=_topic_collection_key("target_note", topic_id), placeholder="可选，写入每道题的专题备注")
-        with target_search_col:
-            st.markdown("<div style='height:1.78rem'></div>", unsafe_allow_html=True)
-            if st.button("三级搜索选题", key=_topic_collection_key("three_level_open", topic_id), type="primary", use_container_width=True):
-                _topic_collection_three_level_dialog(topic_id, target_group, target_note)
-
-        add_tabs = st.tabs(["按编号", "按试卷", "按课本"])
-        with add_tabs[0]:
-            raw_qids = st.text_area(
-                "题目编号 / qid",
-                key=_topic_collection_key("raw_qids", topic_id),
-                height=96,
-                placeholder="支持 Q000001、旧数字 ID；多个编号用逗号、顿号或换行分隔。",
-            )
-            c_resolve, c_add = st.columns([1, 1], gap="small")
-            with c_resolve:
-                if st.button("检查编号", key=_topic_collection_key("resolve_qids", topic_id), use_container_width=True):
-                    try:
-                        lookup_report = resolve_question_lookups(db_path, raw_qids)
-                        st.session_state[_topic_collection_key("lookup_report", topic_id)] = lookup_report
-                    except Exception as exc:
-                        st.error(f"检查失败：{exc}")
-            with c_add:
-                if st.button("加入专题", key=_topic_collection_key("add_qids", topic_id), type="primary", use_container_width=True):
-                    try:
-                        lookup_report = resolve_question_lookups(db_path, raw_qids)
-                        qids = [item["question_id"] for item in lookup_report.get("resolved") or []]
-                        result = add_questions_to_topic(db_path, topic_id, qids, group_name=target_group, topic_note=target_note)
-                        record_operation("topic_collection_add_questions", details=f"{topic_id}: qids={len(qids)}")
-                        _topic_collection_add_result_message(result)
-                    except Exception as exc:
-                        st.error(f"加入失败：{exc}")
-            lookup_report = st.session_state.get(_topic_collection_key("lookup_report", topic_id)) or {}
-            if lookup_report:
-                st.caption(f"已识别 {len(lookup_report.get('resolved') or [])}/{lookup_report.get('input_count') or 0} 个编号。")
-                if lookup_report.get("unresolved"):
-                    st.warning("未找到：" + "，".join(lookup_report["unresolved"][:12]))
-
-        with add_tabs[1]:
-            years = ["全部年份"] + [str(year) for year in list_paper_years(db_path)]
-            paper_filter_cols = st.columns([0.72, 1.28], gap="small")
-            with paper_filter_cols[0]:
-                paper_year_pick = st.selectbox("年份", years, key=_topic_collection_key("paper_year", topic_id))
-            with paper_filter_cols[1]:
-                paper_keyword = st.text_input("试卷关键词", key=_topic_collection_key("paper_keyword", topic_id), placeholder="卷名 / 来源")
-            paper_filters = PaperListFilters(
-                year=None if paper_year_pick == "全部年份" else int(paper_year_pick),
-                keyword=paper_keyword.strip(),
-                limit=120,
-                offset=0,
-            )
-            papers = list_papers(db_path, paper_filters)
-            paper_ids = [str(item.get("paper_id")) for item in papers if item.get("paper_id")]
-            paper_label = {
-                str(item.get("paper_id")): f"{item.get('year') or ''} {item.get('track') or ''} {item.get('paper_name') or item.get('source_name') or ''} · {item.get('question_count') or 0} 题"
-                for item in papers
-            }
-            if paper_ids:
-                selected_paper_id = st.selectbox("选择试卷", paper_ids, key=_topic_collection_key("paper_pick", topic_id), format_func=lambda value: paper_label.get(value, value))
-                if st.button("加入选中试卷全部题目", key=_topic_collection_key("add_paper", topic_id), use_container_width=True):
-                    try:
-                        paper_questions = list_paper_questions(db_path, selected_paper_id)
-                        qids = [row["question_id"] for row in paper_questions]
-                        result = add_questions_to_topic(db_path, topic_id, qids, group_name=target_group, topic_note=target_note)
-                        record_operation("topic_collection_add_questions", details=f"{topic_id}: paper={selected_paper_id} qids={len(qids)}")
-                        _topic_collection_add_result_message(result)
-                    except Exception as exc:
-                        st.error(f"加入试卷失败：{exc}")
-            else:
-                st.info("没有匹配试卷。")
-
-        with add_tabs[2]:
-            book_keyword = st.text_input("教材关键词", key=_topic_collection_key("book_keyword", topic_id), placeholder="出版社 / 书名 / 册次")
-            books = list_books(db_path, BookListFilters(keyword=book_keyword.strip(), limit=120, offset=0))
-            book_ids = [str(item.get("book_id")) for item in books if item.get("book_id")]
-            book_label = {
-                str(item.get("book_id")): f"{item.get('title') or ''} {item.get('grade') or ''} {item.get('volume') or ''} · {item.get('question_link_count') or 0} 题"
-                for item in books
-            }
-            if book_ids:
-                selected_book_id = st.selectbox("选择教材", book_ids, key=_topic_collection_key("book_pick", topic_id), format_func=lambda value: book_label.get(value, value))
-                sections = list_book_sections(db_path, selected_book_id)
-                section_options = ["整本书"] + [str(item.get("section_id")) for item in sections if item.get("section_id")]
-                section_label = {"整本书": "整本书"}
-                section_label.update({str(item.get("section_id")): f"{item.get('title') or '未命名栏目'} · {item.get('question_link_count') or 0} 题" for item in sections})
-                selected_section = st.selectbox("栏目", section_options, key=_topic_collection_key("book_section", topic_id), format_func=lambda value: section_label.get(value, value))
-                if st.button("加入选中教材题目", key=_topic_collection_key("add_book", topic_id), use_container_width=True):
-                    try:
-                        book_questions = list_book_questions(
-                            db_path,
-                            selected_book_id,
-                            "" if selected_section == "整本书" else selected_section,
-                            limit=500,
-                        )
-                        qids = [row["question_id"] for row in book_questions]
-                        result = add_questions_to_topic(db_path, topic_id, qids, group_name=target_group, topic_note=target_note)
-                        record_operation("topic_collection_add_questions", details=f"{topic_id}: book={selected_book_id} qids={len(qids)}")
-                        _topic_collection_add_result_message(result)
-                    except Exception as exc:
-                        st.error(f"加入教材失败：{exc}")
-            else:
-                st.info("没有匹配教材。")
-
-    from urllib.parse import urlencode
-
-    from services.library_excerpt_service import list_topic_excerpts
-
-    reference_excerpts = list_topic_excerpts(db_path, topic_id)
-    if reference_excerpts:
-        with st.expander(f"资料摘录 · {len(reference_excerpts)} 条"):
-            for excerpt in reference_excerpts:
-                st.caption(f"{excerpt['document_title']} · PDF 第 {excerpt['page_number']} 页")
-                st.write(excerpt["content"])
-                if excerpt["note"]:
-                    st.caption(excerpt["note"])
-                excerpt_url = "?" + urlencode({"library_excerpt": excerpt["excerpt_id"]})
-                st.markdown(
-                    f'<a href="{html.escape(excerpt_url, quote=True)}" target="_blank" rel="noopener">在图书馆打开</a>',
-                    unsafe_allow_html=True,
-                )
-
-    st.markdown("<div class='mc-topic-list-divider'></div>", unsafe_allow_html=True)
-    st.markdown(
-        f"<div class='mc-topic-panel-title'>完整题目列表<span>{total_questions} 题</span></div>",
-        unsafe_allow_html=True,
-    )
-    list_cols = st.columns([0.72, 0.72, 0.72, 0.72], gap="small")
-    with list_cols[0]:
-        group_filter_options = ["全部分组"] + group_options
-        group_filter = st.selectbox("显示分组", group_filter_options, key=_topic_collection_key("group_filter", topic_id))
-        query_group = None if group_filter == "全部分组" else _topic_collection_group_value(group_filter)
-    with list_cols[1]:
-        page_size = st.selectbox("每页", [10, 20, 50, 100], index=1, key=_topic_collection_key("page_size", topic_id))
-    visible_total = count_topic_questions(db_path, topic_id, query_group)
-    page_count = max(1, (visible_total + int(page_size) - 1) // int(page_size))
-    page_key = _topic_collection_key("page", topic_id)
-    if int(st.session_state.get(page_key, 1) or 1) > page_count:
-        st.session_state[page_key] = page_count
-    with list_cols[2]:
-        page_number = st.number_input("页码", min_value=1, max_value=page_count, value=int(st.session_state.get(page_key, 1) or 1), key=page_key)
-    with list_cols[3]:
-        st.markdown(f"<div style='height:1.9rem'></div><span class='mc-topic-pill blue'>第 {page_number}/{page_count} 页</span>", unsafe_allow_html=True)
-
-    offset = (int(page_number) - 1) * int(page_size)
-    question_rows = list_topic_questions(db_path, topic_id, query_group, limit=int(page_size), offset=offset)
-    if not question_rows:
-        st.info("当前分组暂无题目。" if query_group is not None else "当前专题还没有收录题目。")
-    else:
-        db_token = database_change_token(db_path)
-        for row in question_rows:
-            _topic_collection_question_card(db_path, row, db_token)
+        render(db_path, BASE_DIR, record=record_operation, intro=_topic_collection_intro_dialog,
+               search=_topic_collection_three_level_dialog, card=_topic_collection_question_card,
+               group_options=_topic_collection_group_options, notice=_topic_collection_add_result_message,
+               basket=render_exam_floating_basket)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        st.error(f"专题操作未完成。{exc}")
+    render_advanced_search_floating_panel()
 
 
 # ================= 组卷服务题目卡片 =================
@@ -12368,6 +12039,7 @@ def _toggle_exam_selection_path(fpath: str):
         selected_paths.append(fpath)
         st.session_state["exam_expanded_q"] = fpath
         st.session_state["exam_basket_open"] = True
+        st.session_state["advanced_search_panel_collapsed"] = True
 
     st.session_state["exam_selected_qs"] = selected_paths
     if "exam_blocks" in st.session_state:
@@ -12388,6 +12060,7 @@ def _add_exam_selection_paths(paths):
         st.session_state["exam_selected_qs"] = selected_paths
         st.session_state["exam_expanded_q"] = added_paths[-1]
         st.session_state["exam_basket_open"] = True
+        st.session_state["advanced_search_panel_collapsed"] = True
         if "exam_blocks" in st.session_state:
             sync_exam_blocks_to_selected_order(selected_paths)
         if st.session_state.get("ai_exam_active"):
@@ -12642,8 +12315,24 @@ def _enter_exam_typesetting():
     st.session_state["exam_basket_open"] = False
 
 
+def _analysis_preview(qid, show_solutions=True):
+    from services.database_service import DEFAULT_DATABASE_PATH
+    payload = _db_preview_question_payload(DEFAULT_DATABASE_PATH, qid, database_change_token(DEFAULT_DATABASE_PATH))
+    markdown = payload["preview_markdown"]
+    if not show_solutions:
+        markdown = markdown.partition("**【答案】**")[0].partition("**【解答】**")[0]
+    render_question_preview(payload["legacy_tex"], prepared_markdown=markdown)
+
+
+def _show_exam_analysis(refs):
+    if st.session_state.get("exam_show_analysis"):
+        from components.exam_analysis import panel
+        from services.database_service import DEFAULT_DATABASE_PATH
+        panel(DEFAULT_DATABASE_PATH, tuple(refs), "exam_analysis", paper=True, preview=_analysis_preview)
+
+
 @st.fragment
-def render_exam_floating_basket():
+def render_exam_floating_basket(*, topic_id=None, from_browse=False):
     """Keep basket-only interactions independent of the scrolled results page."""
     from utils.exam_basket_layout import BASKET_WINDOW_CSS, BASKET_WINDOW_SCRIPT
     from services.exam_basket_service import reference_label
@@ -12711,6 +12400,9 @@ def render_exam_floating_basket():
             help=f"打开试题篮（{selected_count} 题）",
         ):
             st.session_state["exam_basket_open"] = True
+            if st.session_state.get("advanced_search_panel_open") and not st.session_state.get("advanced_search_panel_collapsed"):
+                st.session_state["advanced_search_panel_collapsed"] = True
+                st.rerun()
             st.rerun(scope="fragment")
         return
 
@@ -12720,10 +12412,15 @@ def render_exam_floating_basket():
     st.markdown('<span class="mc-exam-basket-open-state"></span>', unsafe_allow_html=True)
     with st.container(border=True):
         st.markdown('<div class="mc-exam-basket-shell"><span class="mc-exam-basket-anchor"></span></div>', unsafe_allow_html=True)
-        title_col, action_col = st.columns([5.5, 1.2], vertical_alignment="center")
+        title_col, report_col, action_col = st.columns([5, 1.65, .7], vertical_alignment="center")
+        if selected_count and report_col.button("试题篮分析", key="mc_basket_report", use_container_width=True):
+            from components.exam_analysis import basket_dialog
+            basket_dialog(DEFAULT_DATABASE_PATH, _analysis_preview)
         with title_col:
             st.markdown(f"#### 🧺 试题篮 · {selected_count} 题")
-            st.markdown("<div class='mc-exam-basket-meta'>已选题目可预览、移除或拖拽排序，完成后进入排版工作台。</div>", unsafe_allow_html=True)
+            hint = ("可预览、移除或拖拽排序。带入待选后，点击「加入专题」完成收录。"
+                    if topic_id is not None else "已选题目可预览、移除或拖拽排序，完成后进入排版工作台。")
+            st.markdown(f"<div class='mc-exam-basket-meta'>{hint}</div>", unsafe_allow_html=True)
         with action_col:
             st.markdown('<span class="mc-exam-basket-close-anchor"></span>', unsafe_allow_html=True)
             if st.button("关闭试题篮", key="mc_exam_basket_toggle", help="关闭试题篮", use_container_width=False):
@@ -12734,12 +12431,21 @@ def render_exam_floating_basket():
             st.caption(f"试题篮已收起 · {selected_count} 题")
             return
         if selected_count <= 0:
-            st.info("暂未选择题目。请在下方题目列表中点击“加入试题篮”。")
+            st.info("试题篮为空。可先在组卷工作台或知识方法中选题。" if topic_id is not None else "暂未选择题目。请在下方题目列表中点击“加入试题篮”。")
             components.html(_exam_window_markup(BASKET_WINDOW_SCRIPT), height=0)
             return
 
-        if st.button("✨ 选题完成，进入排版工作台", type="primary", key="mc_exam_basket_done", use_container_width=True):
+        if topic_id is not None:
+            if st.button(f"全部带入当前专题待选 · {selected_count} 题", type="primary",
+                         key="topic_basket_all", disabled=not topic_id, use_container_width=True):
+                st.session_state["topic_basket_request"] = topic_id
+                st.session_state["exam_basket_open"] = False
+                st.rerun()
+        elif st.button("✨ 选题完成，进入排版工作台", type="primary", key="mc_exam_basket_done", use_container_width=True):
             _enter_exam_typesetting()
+            if from_browse:
+                st.session_state["pending_main_navigation"] = "🖨️\n组卷服务"
+                st.session_state["exam_service_mode"] = "🖨️ 试卷排版工作台"
             st.rerun()
 
         c_list, c_detail = st.columns([0.9, 1.35], gap="large")
@@ -12782,6 +12488,12 @@ def render_exam_floating_basket():
                 qid = ref_question_id(expanded_q)
                 try:
                     payload = _db_preview_question_payload(DEFAULT_DATABASE_PATH, qid, database_change_token(DEFAULT_DATABASE_PATH))
+                    from components import exam_swap
+                    swap_col, undo_col = st.columns(2)
+                    if swap_col.button("智能换题", key="basket_swap", use_container_width=True):
+                        exam_swap.open_swap(expanded_q, _analysis_preview)
+                    with undo_col:
+                        exam_swap.undo_button("basket_swap_undo")
                     st.caption("当前题目 · 渲染预览")
                     st.write(_db_preview_label(payload.get("question") or {}))
                     render_question_preview(payload.get("legacy_tex") or "", show_title=False,
@@ -12832,6 +12544,11 @@ def _db_preview_label(question: dict) -> str:
 
 
 _DB_SELECTION_STATE_DEFAULTS = {
+    "literacy": "",
+    "literacy_aux": False,
+    "literacy_status": "",
+    "task_stars": 0, "task_thinking": 0, "task_calculation": 0,
+    "task_integration": 0, "task_information": 0, "task_scope": "",
     "chapter": "全部板块",
     "year": "全部年份",
     "source_kind": "全部来源类型",
@@ -12878,6 +12595,16 @@ def _render_sqlite_selection_workspace(surface: str, **options):
             for suffix in _DB_SELECTION_STATE_DEFAULTS
             if (key := f"db_browse_{suffix}") in state
         })
+
+
+def _reset_browse_filters():
+    for suffix, default in _DB_SELECTION_STATE_DEFAULTS.items():
+        if suffix != "page_size":
+            st.session_state["db_browse_" + suffix] = default
+    for key in list(st.session_state):
+        if key.startswith("browse_taxonomy_"):
+            del st.session_state[key]
+    st.session_state["browse_taxonomy_coverage"] = "全部"
 
 
 def _db_preview_reset_page():
@@ -15209,7 +14936,7 @@ def _db_preview_render_question_edit_workspace(db_path: str, question_id: str, q
 
 
 @st.cache_data(show_spinner=False, max_entries=512)
-def _db_preview_question_payload(db_path: str, question_id: str, db_mtime: float):
+def _db_preview_question_payload(db_path: str, question_id: str, db_mtime):
     from services.export_service import question_to_legacy_tex
     from services.question_db_service import get_question_bundle
 
@@ -15242,9 +14969,7 @@ def _db_preview_resolve_project_file(relative_path: str) -> str:
 
 
 @st.cache_data(show_spinner=False, max_entries=256)
-def _db_preview_asset_data_uri(abs_path: str, mime_type: str, file_size: int, file_mtime: float) -> str:
-    if not abs_path or not os.path.exists(abs_path):
-        return ""
+def _db_preview_asset_data_uri(abs_path: str, mime_type: str, file_size: int, file_mtime: int) -> str:
     if file_size > 2 * 1024 * 1024:
         return ""
     safe_mime = mime_type or "image/png"
@@ -15253,18 +14978,25 @@ def _db_preview_asset_data_uri(abs_path: str, mime_type: str, file_size: int, fi
     return f"data:{safe_mime};base64,{encoded}"
 
 
+def _preview_image_info(abs_path, mime_type):
+    if not abs_path:
+        return False, 0, ""
+    try:
+        info = os.stat(abs_path)
+        uri = _db_preview_asset_data_uri(abs_path, mime_type, info.st_size, info.st_mtime_ns) if mime_type.startswith("image/") else ""
+        return True, info.st_size, uri
+    except OSError:
+        return False, 0, ""
+
+
 def _db_preview_inline_asset_html(asset: dict, alias: str) -> str:
     file_path = str(asset.get("file_path") or asset.get("source_path") or "")
     abs_path = _db_preview_resolve_project_file(file_path)
-    exists = bool(abs_path and os.path.exists(abs_path))
     mime_type = str(asset.get("mime_type") or mimetypes.guess_type(file_path)[0] or "")
     caption = str(asset.get("caption") or asset.get("original_file_name") or alias)
-    if exists and mime_type.startswith("image/"):
-        file_size = os.path.getsize(abs_path)
-        file_mtime = os.path.getmtime(abs_path)
-        data_uri = _db_preview_asset_data_uri(abs_path, mime_type, file_size, file_mtime)
-        if data_uri:
-            return textwrap.dedent(f"""
+    exists, _, data_uri = _preview_image_info(abs_path, mime_type)
+    if data_uri:
+        return textwrap.dedent(f"""
             <figure class="mc-db-inline-asset">
                 <img src="{data_uri}" alt="{html.escape(caption)}" loading="lazy" />
                 <figcaption>{html.escape(caption)}</figcaption>
@@ -15288,12 +15020,9 @@ def _db_preview_inline_file_html(abs_path: str, ref: str) -> str:
 
     mime_type = mimetypes.guess_type(abs_path)[0] or ""
     file_name = os.path.basename(abs_path)
-    if mime_type.startswith("image/"):
-        file_size = os.path.getsize(abs_path)
-        file_mtime = os.path.getmtime(abs_path)
-        data_uri = _db_preview_asset_data_uri(abs_path, mime_type, file_size, file_mtime)
-        if data_uri:
-            return textwrap.dedent(f"""
+    _, _, data_uri = _preview_image_info(abs_path, mime_type)
+    if data_uri:
+        return textwrap.dedent(f"""
             <figure class="mc-db-inline-asset">
                 <img src="{data_uri}" alt="{html.escape(file_name)}" loading="lazy" />
                 <figcaption>{html.escape(file_name)}</figcaption>
@@ -15356,13 +15085,8 @@ def _db_preview_asset_card_html(asset: dict) -> str:
 
     file_path = str(asset.get("file_path") or "")
     abs_path = _db_preview_resolve_project_file(file_path)
-    exists = bool(abs_path and os.path.exists(abs_path))
-    mime_type = str(asset.get("mime_type") or "")
-    file_size = os.path.getsize(abs_path) if exists else 0
-    file_mtime = os.path.getmtime(abs_path) if exists else 0
-    data_uri = ""
-    if exists and mime_type.startswith("image/"):
-        data_uri = _db_preview_asset_data_uri(abs_path, mime_type, file_size, file_mtime)
+    mime_type = str(asset.get("mime_type") or mimetypes.guess_type(file_path)[0] or "")
+    exists, file_size, data_uri = _preview_image_info(abs_path, mime_type)
 
     status_class = "ok" if exists else "missing"
     status_text = "可预览" if data_uri else ("已登记" if exists else "文件缺失")
@@ -15378,37 +15102,31 @@ def _db_preview_asset_card_html(asset: dict) -> str:
     except Exception:
         placeholder_text = ""
     preview = (
-        f"<img src='{data_uri}' alt='{html.escape(caption or file_path)}' loading='lazy' />"
+        "<button type='button' class='mc-preview-image-thumb' title='点击查看大图' aria-label='查看大图'>"
+        f"<img src='{data_uri}' alt='{html.escape(caption or file_path)}' loading='lazy' /></button>"
         if data_uri
         else "<div class='mc-db-asset-placeholder'>暂无缩略图</div>"
     )
     placeholder_html = (
-        f"""
-        <div class='mc-db-asset-placeholder-row'>
-            <div class='mc-db-asset-placeholder-code'>{html.escape(placeholder_text)}</div>
-            <button
-                type='button'
-                class='mc-db-asset-copy-btn'
-                data-copy-text="{html.escape(placeholder_text, quote=True)}"
-                onclick="navigator.clipboard.writeText(this.dataset.copyText).then(() => {{ this.textContent = '已复制'; }}).catch(() => {{ this.textContent = '复制失败'; }}); return false;"
-            >复制占位符</button>
-        </div>
-        """
+        "<div class='mc-db-asset-placeholder-row'>"
+        f"<div class='mc-db-asset-placeholder-code'>{html.escape(placeholder_text)}</div>"
+        f"<button type='button' class='mc-db-asset-copy-btn' data-copy-text='{html.escape(placeholder_text)}'>复制占位符</button>"
+        "</div>"
         if placeholder_text
         else ""
     )
-    return f"""
-    <article class="mc-db-asset-card">
-        <div class="mc-db-asset-preview">{preview}</div>
-        <div class="mc-db-asset-info">
-            <div class="mc-db-asset-title">{html.escape(caption or os.path.basename(file_path) or "未命名资源")}</div>
-            <div class="mc-db-asset-meta">{html.escape(meta)}</div>
-            <div class="mc-db-asset-path">{html.escape(file_path)}</div>
-            {placeholder_html}
-        </div>
-        <span class="mc-db-asset-status {status_class}">{html.escape(status_text)}</span>
-    </article>
-    """
+    # Keep each card contiguous so Markdown cannot turn indented HTML into a code block.
+    return (
+        '<article class="mc-db-asset-card">'
+        f'<div class="mc-db-asset-preview">{preview}</div>'
+        '<div class="mc-db-asset-info">'
+        f'<div class="mc-db-asset-title">{html.escape(caption or os.path.basename(file_path) or "未命名资源")}</div>'
+        f'<div class="mc-db-asset-meta">{html.escape(meta)}</div>'
+        f'<div class="mc-db-asset-path">{html.escape(file_path)}</div>'
+        f'{placeholder_html}</div>'
+        f'<span class="mc-db-asset-status {status_class}">{html.escape(status_text)}</span>'
+        '</article>'
+    )
 
 
 def _db_preview_revision_details_html(revisions: list[dict]) -> str:
@@ -15489,8 +15207,9 @@ def _db_preview_material_drawer_html(bundle: dict, *, in_action_row: bool = Fals
     for source in list_linked_pdf_sources(DEFAULT_DATABASE_PATH, traceback.get("book_links") or []):
         pages = "、".join(str(page) for page in source["pages"])
         href = "?" + urlencode({"library_source": source["id"]})
+        pdf_label = "对照印本" if source.get("reference_print") else "PDF"
         library_actions.append(
-            f'<li><a href="{html.escape(href, quote=True)}" target="_blank" rel="noopener">在图书馆打开</a> · PDF 第 {pages} 页</li>'
+            f'<li><a href="{html.escape(href, quote=True)}" target="_blank" rel="noopener">在图书馆打开</a> · {pdf_label} 第 {pages} 页</li>'
         )
     library_markup = f'<ul class="mc-db-material-list">{"".join(library_actions)}</ul>' if library_actions else ""
     sections = [list_section("来源回溯", traceback.get("source_rows") or [], actions=library_markup)]
@@ -15586,6 +15305,53 @@ def _question_similarity_request(db_path: str, question_id: str) -> tuple:
 
 
 
+def _browse_heading(heading: str):
+    hide_solutions = st.session_state.get("browse_hide_solutions", False)
+    with st.container():
+        st.markdown("""
+            <style>
+            [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"],[data-testid="stElementContainer"]) #mc-browse-heading) {
+                display: grid !important;
+                grid-template-columns: max-content max-content;
+                align-items: center;
+                column-gap: clamp(.45rem, 2vw, 1.85rem) !important;
+                padding-block: .4rem;
+            }
+            [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"],[data-testid="stElementContainer"]) #mc-browse-heading)
+            > :is([data-testid="element-container"],[data-testid="stElementContainer"]):not(:has(#mc-browse-heading)) {
+                display: contents !important;
+            }
+            [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"],[data-testid="stElementContainer"]) #mc-browse-heading)
+            :is([data-testid="stMarkdown"], [data-testid="stMarkdownContainer"], [data-testid="stButton"]) {
+                margin: 0 !important;
+                width: fit-content !important;
+                height: auto !important;
+            }
+            [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"],[data-testid="stElementContainer"]) #mc-browse-heading) h3 {
+                padding: 0;
+                font-size: clamp(1.25rem, 5vw, 1.75rem);
+            }
+            :is([data-testid="element-container"],[data-testid="stElementContainer"]):has(#mc-browse-heading) { display: none !important; }
+            :is([data-testid="element-container"],[data-testid="stElementContainer"]):has(.mc-answer-boundary),
+            body:has(#mc-browse-heading.hide-solutions) :is([data-testid="element-container"],[data-testid="stElementContainer"]):has(.mc-answer-boundary) ~ * {
+                display: none !important;
+            }
+            </style>
+        """ + ('<span id="mc-browse-heading" class="hide-solutions"></span>' if hide_solutions
+               else '<span id="mc-browse-heading"></span>'), unsafe_allow_html=True)
+        st.markdown(heading)
+        st.button(
+            "显示解答" if hide_solutions else "隐藏解答",
+            key="browse_toggle_solutions",
+            on_click=st.session_state.update,
+            kwargs={"browse_hide_solutions": not hide_solutions},
+        )
+
+
+# Only refresh the heading and visibility rules when the cards themselves are unchanged.
+_browse_heading_fragment = st.fragment(_browse_heading)
+
+
 def _db_preview_toggle_source(state_key: str) -> None:
     st.session_state[state_key] = not st.session_state.get(state_key, False)
 
@@ -15667,10 +15433,11 @@ def _db_preview_render_browse_actions(db_path: str, question_id: str, bundle: di
             on_click=_db_preview_start_edit, args=(question_id,),
         )
         _db_preview_similar_button(question_id)
-        st.markdown(_db_preview_material_drawer_html(bundle, in_action_row=True), unsafe_allow_html=True)
         add_to_topic = st.button(
-            "专题收录", key=f"db_browse_add_topic_{key}", use_container_width=True, help="将本题收录到专题",
+            "专题收录", key=f"db_browse_add_topic_{key}", use_container_width=True,
         )
+        _db_preview_exam_basket_button(question_id, f"db_global_basket_{key}")
+        st.markdown(_db_preview_material_drawer_html(bundle, in_action_row=True), unsafe_allow_html=True)
     if add_to_topic:
         _topic_collection_quick_add_dialog(db_path, question_id)
     return show_source
@@ -16223,7 +15990,7 @@ def _inject_sqlite_browse_styles():
     .mc-db-browse-title {
         margin: 0 0 0.25rem;
         color: #111827;
-        font-size: 1.05rem;
+        font-size: 1.175rem;
         line-height: 1.35;
         font-weight: 780;
     }
@@ -16355,9 +16122,6 @@ def _inject_sqlite_browse_styles():
         gap: 0.4rem 0.7rem;
         margin-bottom: 0.45rem;
     }
-    .mc-db-preview-card-header .mc-db-browse-kicker {
-        margin: 0;
-    }
     .mc-db-preview-card-header .mc-db-material-drawer-shell {
         position: static;
         min-height: 0;
@@ -16392,7 +16156,24 @@ def _inject_sqlite_browse_styles():
         box-sizing: border-box;
     }
     [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) {
-        grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.65fr) minmax(5.5rem, 0.68fr);
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        --mc-card-action-bg: #eef5ff;
+        --mc-card-action-border: #cddff6;
+        --mc-card-action-text: #325b91;
+        --mc-action-radius: 9px;
+        --mc-action-height: 36px;
+    }
+    @container mc-browse-card (max-width: 36rem) {
+        [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) > :nth-child(6) {
+            grid-column: 1 / -1;
+        }
+    }
+    [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse)
+    > :is([data-testid="element-container"], [data-testid="stElementContainer"]):has(.mc-db-material-drawer-action) {
+        grid-column: 1 / -1;
     }
     /* The Markdown widget can retain the card width inside its narrower grid cell. */
     [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse)
@@ -16423,10 +16204,10 @@ def _inject_sqlite_browse_styles():
         display: flex !important;
         align-items: center !important;
         justify-content: center !important;
-        min-height: 40px !important;
-        height: 40px !important;
+        min-height: var(--mc-action-height, 40px) !important;
+        height: var(--mc-action-height, 40px) !important;
         padding: 0 .35rem !important;
-        border-radius: 999px !important;
+        border-radius: var(--mc-action-radius, 999px) !important;
         border: 1px solid var(--mc-card-action-border, #d9cef0) !important;
         background: var(--mc-card-action-bg, #f5f3ff) !important;
         color: var(--mc-card-action-text, #4c1d95) !important;
@@ -16472,22 +16253,37 @@ def _inject_sqlite_browse_styles():
         --mc-card-action-text: #58321f;
     }
     [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) > :nth-child(3) {
-        --mc-card-action-bg: #eaf4fc;
-        --mc-card-action-border: #c4dbed;
-        --mc-card-action-text: #244d71;
+        --mc-card-action-bg: #eee7ff;
+        --mc-card-action-border: #d4c5f6;
+        --mc-card-action-text: #582bb1;
     }
-    [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-anchor) .mc-db-open-similar {
+    [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) .mc-db-open-similar {
+        --mc-card-action-bg: #eaf8f5;
+        --mc-card-action-border: #c5e6df;
+        --mc-card-action-text: #246c61;
+    }
+    [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) > :nth-child(5) {
+        --mc-card-action-bg: #fff5ea;
+        --mc-card-action-border: #efdac5;
+        --mc-card-action-text: #885122;
+    }
+    [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) > :nth-child(6) {
+        --mc-card-action-bg: #f5f1ff;
+        --mc-card-action-border: #d9cef3;
+        --mc-card-action-text: #5c4193;
+    }
+    [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) > :nth-child(6) button[kind="primary"] {
+        --mc-card-action-bg: #6846b1;
+        --mc-card-action-border: #6846b1;
+        --mc-card-action-text: white;
+    }
+    [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) button p {
+        color: var(--mc-card-action-text) !important;
+    }
+    [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-exam) .mc-db-open-similar {
         --mc-card-action-bg: #fcecf1;
         --mc-card-action-border: #eecbd8;
         --mc-card-action-text: #863758;
-    }
-    @media (max-width: 1000px) {
-        [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-        [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) > :last-child {
-            grid-column: 2;
-        }
     }
     .mc-db-material-section {
         padding: 0.62rem 0;
@@ -16566,13 +16362,14 @@ def _inject_sqlite_browse_styles():
     }
     .mc-db-asset-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+        container: asset-grid / inline-size;
+        grid-template-columns: minmax(0, 1fr);
         gap: 0.55rem;
     }
     .mc-db-asset-card {
         position: relative;
         display: grid;
-        grid-template-columns: 4.75rem minmax(0, 1fr);
+        grid-template-columns: 46% minmax(0, 1fr);
         gap: 0.62rem;
         align-items: center;
         min-width: 0;
@@ -16585,18 +16382,32 @@ def _inject_sqlite_browse_styles():
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 4.75rem;
-        height: 4.15rem;
+        width: 100%;
+        min-height: 7rem;
+        box-sizing: border-box;
         overflow: hidden;
         border-radius: 8px;
         background: #f8fafc;
         border: 1px solid rgba(148, 163, 184, 0.22);
     }
-    .mc-db-asset-preview img {
-        max-width: 100%;
-        max-height: 100%;
+    .mc-db-asset-preview .mc-preview-image-thumb img {
+        width: 100%;
+        max-height: 15rem;
         object-fit: contain;
         display: block;
+    }
+    .mc-db-asset-preview .mc-preview-image-thumb {
+        width: 100%;
+        cursor: zoom-in;
+        padding: .25rem;
+    }
+    .mc-db-asset-preview:focus-within, .mc-db-asset-preview:hover {
+        border-color: #a78bfa;
+    }
+    @container asset-grid (max-width: 34rem) {
+        .mc-db-asset-card { grid-template-columns: minmax(0, 1fr); }
+        .mc-db-asset-card .mc-db-asset-status { display: none; }
+        .mc-db-asset-card .mc-db-asset-info { padding-right: 0; }
     }
     .mc-db-asset-placeholder {
         color: #94a3b8;
@@ -16612,9 +16423,7 @@ def _inject_sqlite_browse_styles():
         font-size: 0.84rem;
         line-height: 1.35;
         font-weight: 760;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        overflow-wrap: anywhere;
     }
     .mc-db-asset-meta,
     .mc-db-asset-path {
@@ -17223,25 +17032,6 @@ def _inject_sqlite_browse_styles():
         background: linear-gradient(180deg, #7c3aed, #a78bfa);
         box-shadow: 0 8px 18px rgba(124, 58, 237, 0.18);
     }
-    body:has(.mc-db-textbook-nav-anchor) [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) {
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-    }
-    body:has(.mc-db-textbook-nav-anchor) [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse)
-    > :is([data-testid="element-container"], [data-testid="stElementContainer"]):has(.mc-db-material-drawer-action) {
-        grid-area: 2 / 1 / auto / -1;
-    }
-    body:has(.mc-db-textbook-nav-anchor) [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) > :last-child {
-        grid-column: auto;
-    }
-    @media (max-width: 650px) {
-        body:has(.mc-db-textbook-nav-anchor) [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-        body:has(.mc-db-textbook-nav-anchor) [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse)
-        > :is([data-testid="element-container"], [data-testid="stElementContainer"]):has(.mc-db-material-drawer-action) {
-            grid-row: 3;
-        }
-    }
     div[data-testid="stVerticalBlock"]:has(> :is(div[data-testid="element-container"], div[data-testid="stElementContainer"]) .mc-db-browse-left-anchor) hr {
         margin: 0.78rem 0 !important;
     }
@@ -17365,27 +17155,6 @@ def _inject_sqlite_browse_styles():
             grid-column: 1 / -1;
         }
     }
-    @container mc-browse-card (max-width: 47rem) {
-        [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) {
-            grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
-        }
-        [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse)
-        > :is([data-testid="element-container"], [data-testid="stElementContainer"]):has(.mc-db-material-drawer-action) {
-            grid-area: 2 / 1 / auto / -1;
-        }
-        [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) > :last-child {
-            grid-column: auto !important;
-        }
-    }
-    @container mc-browse-card (max-width: 28rem) {
-        [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse) {
-            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-        }
-        [data-testid="stVerticalBlock"]:has(> :is([data-testid="element-container"], [data-testid="stElementContainer"]) .mc-card-actions-browse)
-        > :is([data-testid="element-container"], [data-testid="stElementContainer"]):has(.mc-db-material-drawer-action) {
-            grid-row: 3;
-        }
-    }
     </style>
     """, unsafe_allow_html=True)
 
@@ -17397,7 +17166,18 @@ def _render_taxonomy_preview(content, question, assets):
     _render_preview_with_inline_assets(_db_preview_markdown_with_assets(content, question, assets))
 
 
+def _preview_stem_only(stem):
+    """Keep a trailing imported solution out of the student-facing question block."""
+    if not stem or r"\begin{solution}" not in stem:
+        return stem
+    text, _, suffix = stem.partition(r"\begin{solution}")
+    if text.strip() and suffix.strip().endswith(r"\end{solution}") and suffix.count(r"\end{solution}") == 1:
+        return text.rstrip()
+    return stem
+
+
 def _format_taxonomy_stem(stem, choices):
+    stem = _preview_stem_only(stem)
     return _sqlite_draft_problem_body_preview_tex({
         "stem_tex": stem, "choices": _db_preview_json_list(choices)
     })
@@ -17479,6 +17259,20 @@ def render_sqlite_readonly_browse_preview(
 
         _db_preview_render_question_edit_workspace(db_path, editing_question_id, question)
         return
+
+    if workspace_surface == "browse":
+        from components import paper_browser
+        view = st.session_state.get("browse_view_picker", st.session_state.get("browse_last_view"))
+        if view == "试卷浏览":
+            left, right = st.columns([1.08, 3.42], gap="large")
+            with left:
+                paper_browser.rail()
+            paper_browser.render(
+                db_path, left, right, lambda qid: _db_preview_question_payload(db_path, qid, db_mtime),
+                _render_preview_with_inline_assets, _add_exam_selection_paths,
+                _toggle_exam_selection_path, _db_preview_start_edit,
+            )
+            return
 
     try:
         base_options = list_question_filter_options(
@@ -17613,13 +17407,16 @@ def render_sqlite_readonly_browse_preview(
     _db_preview_ensure_option("db_browse_difficulty", difficulty_options, "全部难度")
 
     with left_col:
-        st.markdown('<span class="mc-db-browse-left-anchor"></span>', unsafe_allow_html=True)
+        if workspace_surface == "browse":
+            paper_browser.rail()
+        else:
+            st.markdown('<span class="mc-db-browse-left-anchor"></span>', unsafe_allow_html=True)
         if not preview_only:
-            st.markdown("### 🗃️ SQLite 筛选")
-            if allow_edit:
-                st.caption("默认只读；保存只写入 SQLite，不修改旧题目文件。")
-            else:
-                st.caption("按正式题目ID选题；进入排版时生成兼容TeX。")
+            from utils.statistics_distribution import generate_distribution_overview_html
+
+            if workspace_surface != "browse":
+                st.markdown("### 试题筛选")
+            components.html(generate_distribution_overview_html(get_statistics(), compact=True), height=44)
         if allow_exam_basket:
             st.caption(f"当前试题篮：{len(st.session_state.get('exam_selected_qs', []))} 题")
 
@@ -17631,14 +17428,21 @@ def render_sqlite_readonly_browse_preview(
             if st.button("退出检索", key="db_browse_exit_search", use_container_width=True, on_click=_db_preview_exit_search):
                 pass
 
-        st.markdown('<div class="mc-db-sidebar-section-label">精确搜索</div>', unsafe_allow_html=True)
-        st.markdown(
-            '<div class="mc-db-sidebar-caption">'
-            '可搜题干、SQLite ID、旧ID、标签、备注、知识点、试卷来源和题型；'
-            '支持用 <code>/</code> 分隔多个关键词，例如 <code>ID:Q000765/标签:导数</code>。'
-            '</div>',
-            unsafe_allow_html=True,
-        )
+        if workspace_surface == "browse":
+            search_title, clear = st.columns([1.8, 1], vertical_alignment="center")
+            with search_title:
+                paper_browser.heading("精确搜索")
+            clear.button("重置", key="browse_reset_all", on_click=_reset_browse_filters, use_container_width=True)
+            st.caption("可搜题干、编号、标签或来源，多个条件用 / 分隔。")
+        else:
+            st.markdown('<div class="mc-db-sidebar-section-label">精确搜索</div>', unsafe_allow_html=True)
+            st.markdown(
+                '<div class="mc-db-sidebar-caption">'
+                '可搜题干、SQLite ID、旧ID、标签、备注、知识点、试卷来源和题型；'
+                '支持用 <code>/</code> 分隔多个关键词，例如 <code>ID:Q000765/标签:导数</code>。'
+                '</div>',
+                unsafe_allow_html=True,
+            )
         st.text_input(
             "关键词",
             key="db_browse_keyword_input",
@@ -17711,6 +17515,9 @@ def render_sqlite_readonly_browse_preview(
             taxonomy_ids, taxonomy_scope, taxonomy_nodes = browse_taxonomy.render_filters(
                 _db_preview_reset_page, prefix=f"{workspace_surface}_taxonomy",
             )
+            from components import literacy, task_ratings
+            taxonomy_ids = task_ratings.filters(db_path, taxonomy_ids, _db_preview_reset_page)
+            taxonomy_ids = literacy.filters(db_path, taxonomy_ids, _db_preview_reset_page)
         page_size = int(st.session_state.get("db_browse_page_size", 10) or 10)
 
     if selected_source_kind == source_kind_options[0]:
@@ -17896,7 +17703,7 @@ def render_sqlite_readonly_browse_preview(
                     key=f"db_browse_fill_exam_from_sqlite_{current_page}_{page['limit']}_{target_count}",
                     use_container_width=True,
                     disabled=remaining_count <= 0 or int(page.get("total") or 0) <= 0,
-                    help="从当前 SQLite 筛选结果中随机补足，不会突破上方组卷数量。",
+                    help="从当前试题筛选结果中随机补足，不会突破上方组卷数量。",
                 ):
                     try:
                         import random
@@ -17944,16 +17751,33 @@ def render_sqlite_readonly_browse_preview(
         surface = "exam" if preview_only else "sqlite-browse"
         _db_preview_similar_launcher(db_path, [item["question_id"] for item in display_items], surface)
 
+    task_labels = {}
+    literacy_labels = {}
     taxonomy_labels = {}
     if workspace_surface in ("browse", "exam"):
+        label_ids = tuple(item["question_id"] for item in display_items)
+        task_labels = task_ratings.read(db_path, label_ids)
+        literacy_labels = literacy.labels(db_path, label_ids)
         taxonomy_labels = browse_taxonomy.page_labels(display_items, taxonomy_scope, taxonomy_nodes)
     with right_col:
-        st.markdown(right_heading or ("### 检索结果预览" if keyword else "### SQLite 数据库题目预览"))
+        heading = right_heading or ("### 检索结果预览" if keyword else "### SQLite 数据库题目预览")
+        hide_solutions = False
+        if workspace_surface == "browse":
+            # Source code must be regenerated when toggled so copying it respects the setting.
+            source_open = any(
+                st.session_state.get(f"db_browse_show_source_{_db_preview_edit_hash(item['question_id'])}", False)
+                for item in display_items
+            )
+            if source_open:
+                _browse_heading(heading)
+            else:
+                _browse_heading_fragment(heading)
+            hide_solutions = st.session_state.get("browse_hide_solutions", False)
+        else:
+            st.markdown(heading)
         if right_caption is not None:
             st.caption(right_caption)
-        elif allow_edit:
-            st.caption("点击「修改本题信息」进入单题编辑。")
-        elif not preview_only:
+        elif not allow_edit and not preview_only:
             st.caption("筛选和试题篮操作不改题目正文；可继续手选或使用智能组卷。")
 
         if not display_items:
@@ -17971,6 +17795,15 @@ def render_sqlite_readonly_browse_preview(
                 question = payload.get("question") or {}
                 legacy_tex = payload.get("legacy_tex") or ""
                 preview_markdown = payload.get("preview_markdown")
+                if workspace_surface == "browse" and question.get("solution_tex"):
+                    body = _preview_stem_only(question.get("stem_tex"))
+                    if body != question.get("stem_tex"):
+                        from services.export_service import question_to_legacy_tex
+                        preview_question = dict(question, stem_tex=body)
+                        legacy_tex = question_to_legacy_tex(preview_question)
+                        preview_markdown = _db_preview_markdown_with_assets(
+                            legacy_tex, preview_question, bundle.get("assets") or []
+                        )
             except Exception as exc:
                 card_parent.error(f"{question_id} 读取失败：{exc}")
                 continue
@@ -17996,14 +17829,13 @@ def render_sqlite_readonly_browse_preview(
                     f'<span id="{_db_preview_question_anchor_id(question_id)}" class="mc-db-browse-card-anchor{"" if preview_only else " mc-db-full-preview-anchor"}"></span>',
                     unsafe_allow_html=True,
                 )
-                kicker_html = "<div class='mc-db-browse-kicker'>SQLite · 编辑中</div>" if is_editing else "<div class='mc-db-browse-kicker'>SQLite · 只读</div>"
-                if preview_only and not is_editing:
+                if is_editing:
+                    st.markdown("<div class='mc-db-browse-kicker'>编辑中</div>", unsafe_allow_html=True)
+                elif preview_only:
                     st.markdown(
-                        f"<div class='mc-db-preview-card-header'>{kicker_html}{_db_preview_material_drawer_html(bundle)}</div>",
+                        f"<div class='mc-db-preview-card-header'>{_db_preview_material_drawer_html(bundle)}</div>",
                         unsafe_allow_html=True,
                     )
-                else:
-                    st.markdown(kicker_html, unsafe_allow_html=True)
                 st.markdown(f"<div class='mc-db-browse-title'>{html.escape(title)}</div>", unsafe_allow_html=True)
                 with st.container():
                     st.markdown(
@@ -18012,12 +17844,17 @@ def render_sqlite_readonly_browse_preview(
                             <span class="mc-db-browse-pill purple">ID：{html.escape(question_id)}</span>
                             <span class="mc-db-browse-pill">难度：{html.escape(str(diff)) if diff is not None else "未设置"}</span>
                             {tag_html}
+                            <span class="mc-db-browse-note"><strong>备注：</strong>{html.escape(note_text)}</span>
                         </div>
                         """,
                         unsafe_allow_html=True,
                     )
                     if allow_edit:
                         _db_preview_render_metadata_popover(db_path, question_id, bundle.get("question") or question)
+                if question_id in task_labels:
+                    task_ratings.badge(task_labels[question_id])
+                if question_id in literacy_labels:
+                    literacy.badge(literacy_labels[question_id])
                 if question_id in taxonomy_labels:
                     browse_taxonomy.render_labels(taxonomy_labels[question_id])
                 if workspace_surface == "browse" and allow_edit:
@@ -18025,10 +17862,6 @@ def render_sqlite_readonly_browse_preview(
                         question_id, taxonomy_scope, question, bundle.get("assets") or [],
                         _render_taxonomy_preview, _format_taxonomy_stem,
                     )
-                st.markdown(
-                    f"<div class='mc-db-browse-note'><strong>备注：</strong>{html.escape(note_text)}</div>",
-                    unsafe_allow_html=True,
-                )
                 st.markdown(
                     f"<div class='mc-db-browse-source'>来源：{html.escape(source_text)} · 文件：{html.escape(question.get('legacy_file_path') or '')}</div>",
                     unsafe_allow_html=True,
@@ -18086,16 +17919,21 @@ def render_sqlite_readonly_browse_preview(
                         with code_col:
                             st.markdown('<span class="mc-db-code-preview-anchor"></span>', unsafe_allow_html=True)
                             st.markdown("**TeX 源码**")
-                            st.code(legacy_tex, language="latex")
+                            source_tex = legacy_tex.partition("\n\\begin{answer}")[0].rstrip() if hide_solutions else legacy_tex
+                            st.code(source_tex, language="latex")
                     else:
                         preview_col = st.container()
                     with preview_col:
                         st.markdown("**渲染预览**")
                         try:
+                            stem, marker, solution = (preview_markdown or "").partition("**【答案】**") if workspace_surface == "browse" else (preview_markdown, "", "")
                             render_question_preview(
-                                legacy_tex, prepared_markdown=preview_markdown,
+                                legacy_tex, prepared_markdown=stem,
                                 defer_layout=defer_preview_layout and not show_source,
                             )
+                            if marker:
+                                st.markdown('<span class="mc-answer-boundary"></span>', unsafe_allow_html=True)
+                                _render_preview_with_inline_assets(marker + solution)
                         except Exception as exc:
                             st.warning(f"渲染失败：{exc}")
 
@@ -18989,7 +18827,7 @@ def page_browse(is_exam_mode=False, is_delete_mode=False, paper_type_scope=None,
                     paper_type_scope=paper_type_scope,
                     prepared_assets=prepared_assets,
                 )
-                        
+
             if not is_exam_mode and not is_delete_mode:
                 with st.expander("查看文件路径"):
                     st.code(selected_file_path)
@@ -19085,7 +18923,7 @@ def _render_exam_drafts_dialog():
 
 
 def page_exam_paper_generation():
-    from services.exam_draft_service import capture_exam_settings, restore_exam_workspace
+    from services.exam_draft_service import restore_exam_workspace
 
     pending_draft = st.session_state.pop("exam_draft_pending_workspace", None)
     if pending_draft:
@@ -19096,14 +18934,34 @@ def page_exam_paper_generation():
         except (KeyError, TypeError, ValueError) as exc:
             st.error(f"无法恢复组卷草稿：{exc}")
     st.markdown('<span id="mc-exam-page-anchor"></span>', unsafe_allow_html=True)
-    title_col, draft_col = st.columns([4, 1], gap="medium", vertical_alignment="center")
+    title_col, plan_col, analysis_col, draft_col = st.columns([5, 1, 1, 1], gap="small", vertical_alignment="center")
     title_col.header("🖨️ 组卷服务")
+    active_plan = st.session_state.get("exam_blueprint")
+    show_plan = st.session_state.get("exam_show_blueprint", False)
+    if active_plan:
+        planned = sum(sum(row[1:6]) for row in active_plan["rows"])
+        title_col.caption(f"组卷目标 · {active_plan['name']} · 已选 {len(st.session_state.get('exam_selected_qs', []))} / {planned} 题")
+    def toggle_blueprint():
+        st.session_state["exam_service_mode"] = "🖨️ 试卷排版工作台"
+        if not show_plan and st.session_state.get("exam_mode_stage") == "typesetting" and not active_plan:
+            st.session_state["exam_mode_stage"] = "selection"
+        st.session_state["exam_show_blueprint"] = not show_plan
+    plan_col.button("收起细目表" if show_plan else "双向细目表", key="exam_blueprint_toggle",
+                    on_click=toggle_blueprint, use_container_width=True)
+
+    analysis_open = st.session_state.get("exam_show_analysis", False)
+    def toggle_analysis():
+        st.session_state["exam_service_mode"] = "🖨️ 试卷排版工作台"
+        st.session_state["exam_show_analysis"] = not analysis_open
+    analysis_col.button("收起分析" if analysis_open else "试卷分析", key="exam_analysis_toggle",
+                        on_click=toggle_analysis, use_container_width=True)
+
     active_draft = st.session_state.get("exam_active_draft") or {}
     if active_draft:
         title_col.caption(f"当前草稿 · {active_draft['name']}")
     with draft_col:
         st.markdown('<span class="mc-exam-draft-action"></span>', unsafe_allow_html=True)
-        if st.button("组卷草稿", key="exam_draft_manage"):
+        if st.button("组卷草稿", key="exam_draft_manage", use_container_width=True):
             _render_exam_drafts_dialog()
     render_surface_quick_actions("exam", scroll_target="#mc-exam-page-anchor")
     render_advanced_search_floating_panel()
@@ -19277,250 +19135,130 @@ def page_exam_paper_generation():
     <span class="mc-exam-toolbar-style"></span>
     """, unsafe_allow_html=True)
 
+    _exam_service_content()
+
+
+_TEMPLATE_MODE = "📐 模板管理"
+
+
+def _exam_mark_both_views():
+    state = st.session_state
+    if state.get("exam_service_mode") == _TEMPLATE_MODE or state.pop("exam_was_manager", False):
+        state.pop("exam_both_views_visit", None)
+    else:
+        state["exam_both_views_visit"] = state.get("main_navigation_visit", 0)
+
+
+def _exam_mode_picker():
+    st.radio(
+        "选择组卷服务模块", ["🖨️ 试卷排版工作台", "📂 历史组卷浏览", _TEMPLATE_MODE], horizontal=True,
+        format_func=lambda label: label.split(" ", 1)[1], label_visibility="collapsed",
+        key="exam_service_mode", on_change=_exam_mark_both_views,
+    )
+
+
+# The first switch needs a full run to mount the other view. Once both exist,
+# rerun just the picker so an open basket or a long paper stays in place.
+@st.fragment
+def _exam_fast_picker():
+    _exam_mode_picker()
+    if st.session_state.get("exam_service_mode") == _TEMPLATE_MODE:
+        st.rerun()
+
+
+def _exam_service_content():
+    state = st.session_state
+    if target := state.pop("tpl_use", None):
+        from services import exam_templates
+        state["exam_service_mode"] = "🖨️ 试卷排版工作台"
+        state["exam_theme_select"] = target
+        state["exam_theme"] = target
+        state["exam_q_count_input"] = max(len(state.get("exam_selected_qs", [])),
+                                           exam_templates.profile(BASE_DIR, target)["count"])
+        state["_count_widget"] = state["exam_q_count_input"]
+        state.pop("exam_both_views_visit", None)
+    state["exam_was_manager"] = state.get("exam_service_mode") == _TEMPLATE_MODE
+    both = st.session_state.get("exam_both_views_visit") == st.session_state.get("main_navigation_visit", 0)
+    st.markdown("""
+    <style>
+    .element-container:has(.mc-exam-view-marker) {display:none!important}
+    body:has([aria-label="选择组卷服务模块"] input[value="1"]:checked)
+        [data-testid="stVerticalBlockBorderWrapper"]:has(>div>[data-testid="stVerticalBlock"]> .element-container .mc-exam-workbench-view),
+    body:has([aria-label="选择组卷服务模块"] input[value="0"]:checked)
+        [data-testid="stVerticalBlockBorderWrapper"]:has(>div>[data-testid="stVerticalBlock"]> .element-container .mc-exam-history-view),
+    body:has([aria-label="选择组卷服务模块"] input[value="1"]:checked)
+        [data-testid="stVerticalBlock"]:has(> .element-container .mc-exam-toolbar-controls) {
+        position:relative!important;
+        opacity:0!important;visibility:hidden!important;pointer-events:none!important;
+        clip-path:inset(100%);overflow:clip!important;height:0!important;min-height:0!important;
+    }
+    </style>""", unsafe_allow_html=True)
     with st.container():
         st.markdown('<span class="mc-exam-toolbar-anchor"></span>', unsafe_allow_html=True)
-        mode_col, controls_col = st.columns([1, 1.75], gap="medium", vertical_alignment="center")
+        mode_col, controls_col = st.columns([1, 1.36], gap="medium", vertical_alignment="center")
         with mode_col:
-            exam_service_mode = st.radio(
-                "选择组卷服务模块", ["🖨️ 试卷排版工作台", "📂 历史组卷浏览"], horizontal=True,
-                format_func=lambda label: label.split(" ", 1)[1], label_visibility="collapsed", key="exam_service_mode",
-            )
-
-    if exam_service_mode == "📂 历史组卷浏览":
-        # ================= 新增：历史组卷浏览 =================
-        st.markdown("""
-        <style>
-        #mc-history-browser-anchor {
-            display: none !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#mc-history-browser-anchor) {
-            gap: 0.45rem !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#mc-history-browser-anchor) div[data-testid="stHorizontalBlock"] {
-            gap: 0.65rem !important;
-            margin: 0 !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#mc-history-browser-anchor) h3,
-        div[data-testid="stVerticalBlock"]:has(#mc-history-browser-anchor) h4,
-        div[data-testid="stVerticalBlock"]:has(#mc-history-browser-anchor) h5 {
-            margin-top: 0.28rem !important;
-            margin-bottom: 0.18rem !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#mc-history-browser-anchor) hr {
-            margin: 0.35rem 0 !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#mc-history-browser-anchor) div[data-testid="stRadio"] {
-            margin-bottom: 0 !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#mc-history-browser-anchor) div[data-testid="stRadio"] div[role="radiogroup"] {
-            gap: 0.3rem !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#mc-history-browser-anchor) div[data-testid="stRadio"] label {
-            padding-top: 0.18rem !important;
-            padding-bottom: 0.18rem !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#mc-history-browser-anchor) div[data-testid="stSelectbox"] {
-            margin-bottom: 0 !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#mc-history-browser-anchor) .mc-history-divider {
-            height: 1px;
-            margin: 0.45rem 0;
-            background: rgba(0, 0, 0, 0.08);
-        }
-        .mc-history-question-heading {
-            display: flex;
-            align-items: baseline;
-            flex-wrap: wrap;
-            gap: 0.15rem 0.6rem;
-            font-size: 0.92rem;
-            font-weight: 650;
-            line-height: 1.45;
-            margin: 0.35rem 0 0.25rem;
-        }
-        .mc-history-question-number {
-            color: var(--mc-accent-dark);
-            white-space: nowrap;
-        }
-        .mc-history-question-source {
-            min-width: 0;
-            color: var(--mc-text);
-            overflow-wrap: anywhere;
-        }
-        div[data-testid="stVerticalBlock"]:has(#mc-history-browser-anchor) pre {
-            margin-top: 0.2rem !important;
-            margin-bottom: 0.2rem !important;
-        }
-        @media (prefers-reduced-motion: reduce) {
-            div[data-testid="stVerticalBlock"]:has(#mc-history-browser-anchor) * {
-                scroll-behavior: auto !important;
-            }
-        }
-        </style>
-        <span id="mc-history-browser-anchor"></span>
-        """, unsafe_allow_html=True)
-        export_base_dir = os.path.join(BASE_DIR, "Test Paper Group", "导出文件")
-        if not os.path.exists(export_base_dir):
-            st.info("暂无组卷记录")
-        else:
-            years = sorted([d for d in os.listdir(export_base_dir) if os.path.isdir(os.path.join(export_base_dir, d))], reverse=True)
-            if not years:
-                st.info("暂无组卷记录")
+            if both:
+                _exam_fast_picker()
             else:
-                c_y1, c_y2 = st.columns([1, 6], vertical_alignment="center")
-                with c_y1:
-                    st.markdown("##### 📅 选择年份")
-                with c_y2:
-                    selected_year = st.radio("选择年份", ["显示所有年份"] + years, horizontal=True, label_visibility="collapsed")
-                
-                months = []
-                if selected_year != "显示所有年份":
-                    year_dir = os.path.join(export_base_dir, selected_year)
-                    if os.path.exists(year_dir):
-                        months = sorted([d for d in os.listdir(year_dir) if os.path.isdir(os.path.join(year_dir, d))], reverse=True)
-                else:
-                    for y in years:
-                        y_dir = os.path.join(export_base_dir, y)
-                        months.extend([d for d in os.listdir(y_dir) if os.path.isdir(os.path.join(y_dir, d))])
-                    months = sorted(list(set(months)), reverse=True)
-                
-                c_m1, c_m2 = st.columns([1, 6], vertical_alignment="center")
-                with c_m1:
-                    st.markdown("##### 📅 选择月份")
-                with c_m2:
-                    if months:
-                        selected_month = st.radio("选择月份", ["显示所有月份"] + months, horizontal=True, label_visibility="collapsed")
-                    else:
-                        st.info("该年份下暂无记录")
-                        selected_month = "显示所有月份"
-                
-                # 收集试卷列表
-                papers = []
-                years_to_search = years if selected_year == "显示所有年份" else [selected_year]
-                for y in years_to_search:
-                    y_dir = os.path.join(export_base_dir, y)
-                    months_to_search = [m for m in os.listdir(y_dir) if os.path.isdir(os.path.join(y_dir, m))] if selected_month == "显示所有月份" else [selected_month]
-                    for m in months_to_search:
-                        m_dir = os.path.join(y_dir, m)
-                        if os.path.exists(m_dir):
-                            for p in os.listdir(m_dir):
-                                p_dir = os.path.join(m_dir, p)
-                                if os.path.isdir(p_dir):
-                                    tex_file = os.path.join(p_dir, f"{p}.tex")
-                                    if os.path.exists(tex_file):
-                                        papers.append({"name": p, "path": tex_file, "dir": p_dir, "year": y, "month": m})
-                
-                if not papers:
-                    st.info("未找到符合条件的试卷")
-                else:
-                    st.markdown('<div class="mc-history-divider"></div>', unsafe_allow_html=True)
-                    paper_names = [p["name"] for p in papers]
-                    st.markdown("##### 📄 选择试卷")
-                    selected_paper_name = st.selectbox("选择试卷", paper_names, label_visibility="collapsed")
-                    selected_paper = next(p for p in papers if p["name"] == selected_paper_name)
-                    
-                    st.markdown('<div class="mc-history-divider"></div>', unsafe_allow_html=True)
-                    present_mode = st.radio("呈现形式", ["以题目组合形式呈现", "以整卷形式呈现"], horizontal=True, label_visibility="collapsed")
-                    
-                    if present_mode == "以整卷形式呈现":
-                        c_src, c_pdf = st.columns(2)
-                        with c_src:
-                            st.markdown("##### 📜 LaTeX 源码")
-                            with open(selected_paper["path"], "r", encoding="utf-8") as f:
-                                tex_content = f.read()
-                            st.code(tex_content, language="latex", line_numbers=True)
-                        with c_pdf:
-                            st.markdown("##### 📑 PDF 预览")
-                            pdf_path = os.path.join(selected_paper["dir"], f"{selected_paper['name']}.pdf")
-                            if os.path.exists(pdf_path):
-                                import base64
-                                with open(pdf_path, "rb") as f:
-                                    base64_pdf = base64.b64encode(f.read()).decode('utf-8')
-                                pdf_display = f'<iframe src="data:application/pdf;base64,{base64_pdf}" width="100%" height="800px" type="application/pdf"></iframe>'
-                                st.markdown(pdf_display, unsafe_allow_html=True)
-                            else:
-                                st.warning("未找到生成的 PDF 文件。请确认该试卷是否已成功编译。")
-                    
-                    elif present_mode == "以题目组合形式呈现":
-                        st.markdown("##### 🧩 题目组合排列")
-                        with open(selected_paper["path"], "r", encoding="utf-8") as f:
-                            tex_content = f.read()
-                        
-                        # 简易解析：按 \section, \subsection, \chapter, \begin{problem}, \begin{question}, \begin{lanbox} 分块
-                        import re
-                        blocks = []
-                        
-                        # 使用正则提取所有的块
-                        # 查找所有的开始标记位置
-                        pattern = r'(\\chapter\{.*?\}|\\section\{.*?\}|\\subsection\{.*?\}|\\begin\{problem\}.*?\\end\{problem\}|\\begin\{question\}.*?\\end\{question\}|\\begin\{lanbox\}.*?\\end\{lanbox\})'
-                        matches = re.finditer(pattern, tex_content, flags=re.DOTALL)
-                        
-                        for idx, match in enumerate(matches):
-                            block_text = match.group(1)
-                            if block_text.startswith(r'\chapter{'):
-                                title = re.search(r'\\chapter\{(.*?)\}', block_text).group(1)
-                                title = re.sub(r'\s+', ' ', title.replace('\n', ' ')).strip()
-                                blocks.append({"type": "chapter", "content": title})
-                            elif block_text.startswith(r'\section{'):
-                                title = re.search(r'\\section\{(.*?)\}', block_text, re.DOTALL).group(1)
-                                title = re.sub(r'\s+', ' ', title.replace('\n', ' ')).strip()
-                                blocks.append({"type": "section", "content": title})
-                            elif block_text.startswith(r'\subsection{'):
-                                title = re.search(r'\\subsection\{(.*?)\}', block_text, re.DOTALL).group(1)
-                                title = re.sub(r'\s+', ' ', title.replace('\n', ' ')).strip()
-                                blocks.append({"type": "subsection", "content": title})
-                            else:
-                                # 清除可能会遗留的 \begin{lanbox} 和 \end{lanbox} 标记
-                                clean_text = re.sub(r'\\begin\{lanbox\}', '', block_text)
-                                clean_text = re.sub(r'\\end\{lanbox\}', '', clean_text)
-                                blocks.append({"type": "question", "content": clean_text.strip()})
-                                
-                        if not blocks:
-                            st.info("未能从源码中解析出具体的题目和章节，这可能是因为文件尚未插入任何题目，或者结构与预期不符。")
-                        else:
-                            q_count = 1
-                            for b in blocks:
-                                if b["type"] == "chapter":
-                                    st.markdown(f"### 🗂️ {b['content']}")
-                                elif b["type"] == "section":
-                                    st.markdown(f"#### 🗂️ {b['content']}")
-                                elif b["type"] == "subsection":
-                                    st.markdown(f"##### 📝 {b['content']}")
-                                elif b["type"] == "question":
-                                    source = problem_preview_source(b["content"])
-                                    source_html = f'<span class="mc-history-question-source">{html.escape(source)}</span>' if source else ""
-                                    st.markdown(
-                                        f'<div class="mc-history-question-heading">'
-                                        f'<span class="mc-history-question-number">第 {q_count} 题</span>{source_html}</div>',
-                                        unsafe_allow_html=True,
-                                    )
-                                    _render_preview_with_inline_assets(latex_to_markdown(b["content"], show_title=False))
-                                    q_count += 1
-                                st.markdown('<div class="mc-history-divider"></div>', unsafe_allow_html=True)
+                _exam_mode_picker()
+
+    if state["exam_was_manager"]:
+        from components.template_manager import render as render_manager
+        render_manager(BASE_DIR, generate_exam_paper, _compile_exam_pdf)
         return
 
-    # 1. 主题选择与组卷按钮
-    template_dir = os.path.join(BASE_DIR, "Test Paper Group", "主题模板")
-    theme_options = []
-    if os.path.exists(template_dir):
-        for d in os.listdir(template_dir):
-            if os.path.isdir(os.path.join(template_dir, d)):
-                theme_options.append(d)
+    workbench, history = st.container(), st.container()
+    def history_view():
+        from components.paper_history import render_history
+
+        with history:
+            st.markdown('<span class="mc-exam-view-marker mc-exam-history-view"></span>', unsafe_allow_html=True)
+            render_history(os.path.join(BASE_DIR, "Test Paper Group", "导出文件"),
+                           _render_preview_with_inline_assets, _compile_exam_pdf)
+
+    history_first = st.session_state.get("exam_service_mode") == "📂 历史组卷浏览"
+    if history_first:
+        history_view()
+    if both or not history_first:
+        with workbench:
+            st.markdown('<span class="mc-exam-view-marker mc-exam-workbench-view"></span>', unsafe_allow_html=True)
+            _exam_workbench(controls_col)
+    if both and not history_first:
+        history_view()
+
+
+def _exam_workbench(controls_col):
+    from services.exam_draft_service import capture_exam_settings
+
+    from services import exam_templates as templates
+    config = templates.settings(BASE_DIR)
+    theme_options = templates.names(BASE_DIR, config)
     if not theme_options:
-        theme_options = ["讲义类模板", "试卷类模板", "练习类模板"]
-        
+        st.error("未找到排版模板。")
+        return
+    default_theme = config["default"] if config["default"] in theme_options else theme_options[0]
+    aliases = config.get("aliases", {})
+    previous = st.session_state.get("exam_theme")
+    if previous in aliases:
+        st.session_state["exam_theme"] = aliases[previous]
+    if st.session_state.get("exam_theme") not in (None, *theme_options) and st.session_state.get("exam_mode_stage") == "typesetting":
+        st.warning("草稿所用模板不可用，请重新选择排版模板。")
+        st.session_state["exam_mode_stage"] = "selection"
+
     if "exam_mode_stage" not in st.session_state:
         st.session_state["exam_mode_stage"] = "selection"
     if "exam_blocks" not in st.session_state:
         st.session_state["exam_blocks"] = []
         
     if st.session_state.get("exam_theme_select") not in theme_options:
-        st.session_state["exam_theme_select"] = theme_options[0]
+        previous = st.session_state.get("exam_theme")
+        st.session_state["exam_theme_select"] = previous if previous in theme_options else default_theme
         
     if "exam_theme" not in st.session_state:
         st.session_state["exam_theme"] = st.session_state["exam_theme_select"]
         
     if "exam_q_count_input" not in st.session_state:
-        st.session_state["exam_q_count_input"] = 19 if "试卷类" in st.session_state["exam_theme_select"] else 10
+        st.session_state["exam_q_count_input"] = templates.profile(BASE_DIR, st.session_state["exam_theme_select"], config)["count"]
         
     if "exam_selected_qs" not in st.session_state:
         st.session_state["exam_selected_qs"] = []
@@ -19544,10 +19282,9 @@ def page_exam_paper_generation():
         if st.session_state.get("exam_theme_select") != st.session_state.get("exam_theme"):
             st.session_state["exam_theme"] = st.session_state["exam_theme_select"]
             # Only change the default value if the user hasn't actively modified the count
-            if "试卷类" in st.session_state["exam_theme"]:
-                st.session_state["exam_q_count_input"] = 19
-            else:
-                st.session_state["exam_q_count_input"] = 10
+            plan = st.session_state.get("exam_blueprint")
+            st.session_state["exam_q_count_input"] = (sum(sum(row[1:6]) for row in plan["rows"])
+                if plan else templates.profile(BASE_DIR, st.session_state["exam_theme"], config)["count"])
             st.session_state["_count_widget"] = st.session_state["exam_q_count_input"]
 
     selected_count = len(st.session_state.get("exam_selected_qs", []))
@@ -19616,6 +19353,7 @@ def page_exam_paper_generation():
                 type="primary" if st.session_state["ai_exam_active"] else "secondary",
                 help="设置组卷条件并生成初选方案。", on_click=activate_smart_exam)
 
+    _show_exam_analysis(st.session_state.get("exam_selected_qs", []))
     if selection_source == "SQLite 试用题库":
         if not sqlite_availability.get("ready_for_browse"):
             st.warning("SQLite 正式库暂未包含题目；如需使用旧题库，请切回“旧 TeX 题库”。")
@@ -19623,6 +19361,7 @@ def page_exam_paper_generation():
             st.error("SQLite 正式库不可读取或尚未初始化，请先到“工具箱 → 本地维护与升级”检查本地数据库。")
             return
         # Keep the panel above the list but resolve the current filters before building its pool.
+        blueprint_panel = st.container() if st.session_state.get("exam_show_blueprint") else None
         smart_panel = st.container() if st.session_state.get("ai_exam_active", False) else None
         render_exam_floating_basket()
         selection_filters = _render_sqlite_selection_workspace(
@@ -19635,12 +19374,19 @@ def page_exam_paper_generation():
             question_columns=2,
             right_heading="### 选题预览",
         )
+        if blueprint_panel is not None and selection_filters is not None:
+            from components.exam_blueprint import render as render_blueprint
+            with blueprint_panel:
+                render_blueprint(DEFAULT_DATABASE_PATH, selection_filters, sync_exam_blocks_to_selected_order)
         if smart_panel is not None and selection_filters is not None:
             with smart_panel:
-                _render_sqlite_ai_exam_panel(theme, st.session_state.get("exam_q_count_input", 10), selection_filters)
+                _render_sqlite_ai_exam_panel(templates.base_of(BASE_DIR, theme), st.session_state.get("exam_q_count_input", 10), selection_filters)
         st.session_state["exam_draft_settings"] = capture_exam_settings(st.session_state)
         return
             
+    if st.session_state.get("exam_show_blueprint"):
+        st.info("双向细目表使用正式库的题型和知识板块。请切换到 SQLite 题库后使用。")
+
     # === 新增：AI 辅助预组卷面板 ===
     if st.session_state.get("ai_exam_active", False):
         st.markdown("---")
@@ -19681,7 +19427,7 @@ def page_exam_paper_generation():
             
             # 3. 题目数量与题型（根据主题推断，如果是试卷类则固定结构）
             st.markdown("##### 3. 试卷结构约束")
-            is_paper = "试卷" in theme
+            is_paper = templates.base_of(BASE_DIR, theme) == templates.PAPER
             if is_paper:
                 st.info("💡 当前为“试卷类模板”，系统将严格按照新高考结构（单选8+多选3+填空3+解答5=19题）抽取。")
                 ai_q_count = 19
@@ -19804,6 +19550,7 @@ def _compile_exam_pdf(tex_path: str) -> dict:
                     "-interaction=nonstopmode",
                     "-halt-on-error",
                     "-file-line-error",
+                    "-no-shell-escape",
                     tex_name,
                 ],
                 cwd=work_dir,
@@ -19942,22 +19689,22 @@ def _replace_choices_with_items(text: str) -> str:
             idx += len(r'\choice')
     return text
 
-def generate_exam_paper(export_filename, export_dir, blocks, theme_name):
+def generate_exam_paper(export_filename, export_dir, blocks, theme_name, *, template_profile=None, companion=False):
     from services.exam_basket_service import materialize_exam_blocks
     from services.database_service import DEFAULT_DATABASE_PATH
+    from services import exam_templates as templates
+    from services.paper_arrangement import safe_text
+    p = template_profile or templates.profile(BASE_DIR, theme_name)
+    templates.validate(p)
+    theme_name = p["base"]
+    if not export_filename.strip() or Path(export_filename).name != export_filename or export_filename in (".", ".."):
+        raise ValueError("请使用单个文件名。")
+    printed_title = safe_text(export_filename)
     final_dir = Path(export_dir) / export_filename
     blocks = materialize_exam_blocks(DEFAULT_DATABASE_PATH, blocks, BASE_DIR, final_dir / "questions")
-    # 确保导出目录存在
-    ensure_dir(export_dir)
-    
-    # 读取模板内容
-    template_path = os.path.join(BASE_DIR, "Test Paper Group", "主题模板", theme_name, f"{theme_name}.tex")
-    if not os.path.exists(template_path):
-        return None
-        
-    with open(template_path, "r", encoding="utf-8") as f:
-        template_content = f.read()
-        
+    templates.prepare_assets(BASE_DIR, p, final_dir)
+    template_content = p["tex"]
+
     # 生成要插入的 content
     body_lines = []
     sqlite_line_types = {}
@@ -19976,17 +19723,22 @@ def generate_exam_paper(export_filename, export_dir, blocks, theme_name):
                 body_lines.append(blk["content"])
         elif blk["type"] == "question":
             q_path = blk["path"]
-            if os.path.exists(q_path):
-                with open(q_path, "r", encoding="utf-8") as qf:
-                    q_content = qf.read()
-                    if ref_question_id(blk.get("selection_ref") or ""):
-                        q_content = q_content.replace("{" + final_dir.resolve().as_posix() + "/", "{")
-                        sqlite_line_types[len(body_lines)] = blk.get("question_type_code")
-                    if theme_name == "讲义类模板":
-                        body_lines.append("\\begin{lanbox}\n" + q_content + "\n\\end{lanbox}")
-                    else:
-                        body_lines.append(q_content)
-                        
+            if not os.path.isfile(q_path):
+                raise ValueError(f"找不到题目文件：{q_path}")
+            with open(q_path, "r", encoding="utf-8") as qf:
+                q_content = qf.read()
+                if ref_question_id(blk.get("selection_ref") or ""):
+                    q_content = q_content.replace("{" + final_dir.resolve().as_posix() + "/", "{")
+                    sqlite_line_types[len(body_lines)] = blk.get("question_type_code")
+                if theme_name == "讲义类模板":
+                    body_lines.append("\\begin{lanbox}\n" + q_content + "\n\\end{lanbox}")
+                else:
+                    body_lines.append(q_content)
+
+                if p.get("prompt") in templates.AFTER:
+                    prompt = templates.AFTER[p["prompt"]]
+                    body_lines.append(r"\par\noindent\textbf{" + prompt + r"}\par\vspace{14mm}")
+
     # 如果是试卷类模板，需要对题目格式和分数进行二次加工
     if theme_name == "试卷类模板":
         import re
@@ -20050,13 +19802,17 @@ def generate_exam_paper(export_filename, export_dir, blocks, theme_name):
 
     generated_body = "\n\n".join(body_lines)
     
+    template_content, generated_body = templates.transform(template_content, p, generated_body)
+
     # 替换标题（如果有的话）
     import re
     if theme_name == "试卷类模板":
+        if not sqlite_standard_order and any(b.get("selection_ref") for b in blocks):
+            template_content = template_content.replace("19 题。全卷满分 150 分。考试用时 120 分钟。", f"{q_index} 题。")
         # 试卷类模板使用的是 \title{...}
-        template_content = re.sub(r'\\title\{.*?\}', f'\\\\title{{{export_filename}}}', template_content)
+        template_content = re.sub(r'\\title\{.*?\}', lambda _: r'\title{' + printed_title + '}', template_content)
     elif r'\renewcommand{\mytitle}' in template_content:
-        template_content = re.sub(r'\\renewcommand\{\\mytitle\}\{.*?\}', f'\\\\renewcommand{{\\\\mytitle}}{{{export_filename}}}', template_content)
+        template_content = re.sub(r'\\renewcommand\{\\mytitle\}\{.*?\}', lambda _: r'\renewcommand{\mytitle}{' + printed_title + '}', template_content)
     
     # 查找 \begin{document} 之后的内容
     doc_idx = template_content.find(r'\begin{document}')
@@ -20085,6 +19841,8 @@ def generate_exam_paper(export_filename, export_dir, blocks, theme_name):
                 ensure_dir(final_export_dir)
                 
                 output_file = _exam_output_tex_path(export_filename, export_dir)
+                if companion:
+                    output_file = str(Path(output_file).with_name(export_filename + "-学生版.tex"))
                 atomic_write_text(output_file, final_content, backup=os.path.exists(output_file))
                 return output_file
             
@@ -20102,7 +19860,17 @@ def render_typesetting_workspace():
             st.session_state["exam_mode_stage"] = "selection"
             st.rerun()
         return
-    st.subheader("🖨️ 试卷排版工作台")
+    from components import exam_swap
+    from services.exam_swap import slot_ref
+    workspace_title, undo_col = st.columns([4,1], vertical_alignment="center")
+    workspace_title.subheader("🖨️ 试卷排版工作台")
+    with undo_col:
+        exam_swap.undo_button("layout_swap_undo")
+    _show_exam_analysis(b.get("selection_ref") or b["path"] for b in st.session_state["exam_blocks"]
+                        if b["type"] == "question")
+    if st.session_state.get("exam_show_blueprint") and st.session_state.get("exam_blueprint"):
+        from components.exam_blueprint import render as render_blueprint
+        render_blueprint(DEFAULT_DATABASE_PATH, None, sync_exam_blocks_to_selected_order)
     from components.exam_review_flags import show_exam_review_notes
     show_exam_review_notes(DEFAULT_DATABASE_PATH, st.session_state["exam_blocks"])
     
@@ -20116,8 +19884,15 @@ def render_typesetting_workspace():
     theme_name = st.session_state.get("exam_theme", "练习类模板")
     export_dir = os.path.join(BASE_DIR, "Test Paper Group", "导出文件", y_str, m_str)
     
+    from services import exam_templates as templates
+    family = templates.base_of(BASE_DIR, theme_name)
     default_filename = _next_exam_export_filename(export_dir, theme_name, today=today)
     
+    version = st.radio("输出版本", ["按模板设置", "学生版", "教师版", "同时输出两版"],
+                       horizontal=True, key="exam_output_version")
+    if version in ("学生版", "同时输出两版"):
+        st.caption("学生版移除标准答案与解答环境。请分发 PDF，导出目录中的题目源文件保留完整解答。")
+
     # 返回按钮与生成按钮栏
     c_back, c_name, c_gen = st.columns([1, 1.5, 1])
     with c_back:
@@ -20131,35 +19906,42 @@ def render_typesetting_workspace():
         export_filename = st.text_input("输出文件名", value=st.session_state.get("exam_draft_output_name") or default_filename,
                                         key="exam_export_filename", label_visibility="collapsed", on_change=remember_export_filename)
     with c_gen:
-        if st.button("🖨️ 确认生成试卷", type="primary", use_container_width=True):
-            if theme_name in ("练习类模板", "讲义类模板", "试卷类模板"):
-                expected_output_path = _exam_output_tex_path(export_filename, export_dir)
-                is_overwrite = os.path.exists(expected_output_path)
-                output_path = generate_exam_paper(export_filename, export_dir, st.session_state["exam_blocks"], theme_name)
-                if output_path:
-                    st.success(f"试卷已成功生成至：{output_path}")
-                    compile_result = _compile_exam_pdf(output_path)
-                    if compile_result.get("ok"):
-                        st.success(f"PDF 已自动编译完成：{compile_result.get('pdf_path')}")
-                    else:
-                        st.warning(compile_result.get("error", "PDF 编译失败。"))
-                        if compile_result.get("log"):
-                            with st.expander("查看 xelatex 编译日志"):
-                                st.code(compile_result["log"])
-
-                    if is_overwrite:
-                        st.info("检测到本次为覆盖同名试卷，未重复增加题目组卷引用次数。")
-                    else:
-                        usage_result = _increment_exam_usage_counts(_question_paths_from_exam_blocks(st.session_state["exam_blocks"]))
-                        if usage_result.get("updated", 0):
-                            st.success(f"已更新 {usage_result['updated']} 道题目的组卷引用次数。")
-                        if usage_result.get("skipped"):
-                            st.caption("部分题目缺少完整元数据，未更新引用次数：" + "、".join(usage_result["skipped"][:5]))
+        generate = st.button("🖨️ 确认生成试卷", type="primary", use_container_width=True)
+    if generate:
+        is_overwrite = os.path.exists(_exam_output_tex_path(export_filename, export_dir))
+        versions = ("教师版", "学生版") if version == "同时输出两版" else (version,)
+        try:
+            profile = templates.profile(BASE_DIR, theme_name)
+            for index, mode in enumerate(versions):
+                output_path = generate_exam_paper(
+                    export_filename, export_dir, st.session_state["exam_blocks"], theme_name,
+                    template_profile=templates.variant(profile, mode), companion=bool(index),
+                )
+                if not output_path:
+                    st.error("生成失败，请检查模板文件是否存在或格式是否正确。")
+                    return
+                st.success(f"{mode} · 已生成 {output_path}")
+                with st.spinner(f"正在编译 PDF（{index+1}/{len(versions)}）"):
+                    result = _compile_exam_pdf(output_path)
+                if result.get("ok"):
+                    st.success(f"PDF 已生成至 {result['pdf_path']}")
                 else:
-                    st.error("生成失败，请检查模板文件是否存在或格式是否正确！")
-            else:
-                st.warning("暂不支持其他模板的生成，敬请期待！")
-    
+                    st.warning(result.get("error", "PDF 编译失败。"))
+                    if result.get("log"):
+                        with st.expander(f"查看 {mode} 编译日志"):
+                            st.code(result["log"])
+        except (ValueError, OSError) as exc:
+            st.error(f"生成失败：{exc}")
+            return
+        if is_overwrite:
+            st.info("已覆盖同名试卷，未重复增加组卷引用次数。")
+        else:
+            usage_result = _increment_exam_usage_counts(_question_paths_from_exam_blocks(st.session_state["exam_blocks"]))
+            if usage_result.get("updated", 0):
+                st.success(f"已更新 {usage_result['updated']} 道题目的组卷引用次数。")
+            if usage_result.get("skipped"):
+                st.caption("部分题目缺少完整元数据，未更新引用次数：" + "、".join(usage_result["skipped"][:5]))
+
     st.markdown("---")
     
     st.subheader("📑 试卷结构与排版")
@@ -20203,7 +19985,7 @@ def render_typesetting_workspace():
             st.session_state["exam_blocks"].insert(insert_idx, new_block)
             
     # 动态渲染根据不同模板决定是 2 层还是 3 层结构
-    if theme_name == "讲义类模板":
+    if family == "讲义类模板":
         # 讲义类有 章、节、小节 三层
         c_label_0, c_input_0, c_pos_0, c_submit_0 = st.columns([1.5, 3.5, 1.5, 1.5])
         with c_label_0:
@@ -20255,7 +20037,7 @@ def render_typesetting_workspace():
                     st.session_state["subsec_title_input"] = ""
             st.button("确认插入", key="subsec_submit", on_click=on_subsec_submit, use_container_width=True)
             
-    elif theme_name == "试卷类模板":
+    elif family == "试卷类模板":
         # 试卷类模板具有四个固定的 section，提供默认内容和位置，并且只允许修改这些节，不再随意新增
         st.markdown("<div style='color: #8b949e; font-size: 0.9em; margin-bottom: 10px;'>💡 提示：试卷类模板提供四个固定的试卷题型模块，您可以直接点击下方按钮快速插入到对应位置。</div>", unsafe_allow_html=True)
         
@@ -20375,7 +20157,7 @@ def render_typesetting_workspace():
                 # 允许动态修改章节标题
                 col_l, col_r = st.columns([1.5, 3.5])
                 with col_l:
-                    if theme_name == "讲义类模板":
+                    if family == "讲义类模板":
                         st.markdown(f"<div style='padding-top:8px; color: #58a6ff; white-space:nowrap;'><b>🗂️ 第{chap_counter}.{sec_counter}节标题</b></div>", unsafe_allow_html=True)
                     else:
                         st.markdown(f"<div style='padding-top:8px; white-space:nowrap;'><b>🗂️ 第{sec_counter}章标题</b></div>", unsafe_allow_html=True)
@@ -20389,7 +20171,7 @@ def render_typesetting_workspace():
                 # 允许动态修改小节标题
                 col_l, col_r = st.columns([1.5, 3.5])
                 with col_l:
-                    if theme_name == "讲义类模板":
+                    if family == "讲义类模板":
                         st.markdown(f"<div style='padding-top:8px; color: #8b949e; white-space:nowrap;'><b>📝 第{chap_counter}.{sec_counter}.{subsec_counter}小节标题</b></div>", unsafe_allow_html=True)
                     else:
                         st.markdown(f"<div style='padding-top:8px; color: #8b949e; white-space:nowrap;'><b>📝 第{sec_counter}.{subsec_counter}小节标题</b></div>", unsafe_allow_html=True)
@@ -20400,17 +20182,26 @@ def render_typesetting_workspace():
                 if new_c != blk.get("content", ""): blk["content"] = new_c
             else:
                 name = os.path.basename(blk['path']).replace('.tex', '')
-                st.markdown(f"<h5 style='color: #c9d1d9; margin-top: 0;'>📄 {name}</h5>", unsafe_allow_html=True)
-                
+                ref = blk.get("selection_ref") or blk["path"]
+                if ref_question_id(ref):
+                    label_col, swap_col = st.columns([1.4,1], vertical_alignment="center")
+                    label_col.markdown(f"**第 {q_counter} 题 · {name}**")
+                    if swap_col.button("智能换题", key=f"layout_swap_{blk['id']}", use_container_width=True):
+                        exam_swap.open_swap(ref, _analysis_preview, layout=True)
+                else:
+                    st.markdown(f"**{name}**")
+
             # 按钮栏放在标题下方
             c_up, c_down, c_del = st.columns(3)
             with c_up:
                 if st.button("⬆️", key=f"blk_up_{blk['id']}", disabled=(i==0), help="上移", use_container_width=True):
                     blocks[i], blocks[i-1] = blocks[i-1], blocks[i]
+                    st.session_state["exam_selected_qs"] = [slot_ref(b) for b in blocks if b["type"]=="question"]
                     st.rerun()
             with c_down:
                 if st.button("⬇️", key=f"blk_down_{blk['id']}", disabled=(i==len(blocks)-1), help="下移", use_container_width=True):
                     blocks[i], blocks[i+1] = blocks[i+1], blocks[i]
+                    st.session_state["exam_selected_qs"] = [slot_ref(b) for b in blocks if b["type"]=="question"]
                     st.rerun()
             with c_del:
                 if st.button("❌", key=f"blk_del_{blk['id']}", help="移除", use_container_width=True):
@@ -23815,24 +23606,38 @@ def _inject_statistics_dashboard_styles():
             rgba(255,255,255,0.72);
         border: 1px solid rgba(109, 40, 217, 0.10);
         padding: 14px 18px 14px 20px;
-        border-radius: 10px;
-        box-shadow: 0 8px 24px rgba(31, 35, 48, 0.055);
+        border-radius: 16px;
+        box-shadow: 0 4px 14px rgba(31, 35, 48, 0.035);
         display: flex;
         flex-direction: column;
         justify-content: center;
         overflow: hidden;
         transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, background 0.16s ease;
     }
-    div[data-testid="stMetric"]::before {
-        content: "";
-        position: absolute;
-        left: 0;
-        top: 14px;
-        bottom: 14px;
-        width: 3px;
-        border-radius: 0 999px 999px 0;
-        background: linear-gradient(180deg, #a78bfa, #007aff);
-        opacity: 0.82;
+    div[data-testid="stMetric"] label p {
+        color: var(--home-ink,#6c43b8) !important;
+        font-weight: 650;
+        background: var(--home-tint,#f1ebff);
+        border-radius: 7px;
+        padding: .2rem .55rem;
+    }
+    [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > :nth-child(2),
+    [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > :nth-child(5) {
+        --home-ink:#2464ac; --home-tint:#eaf3ff;
+    }
+    [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > :nth-child(3),
+    [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > :nth-child(6) {
+        --home-ink:#13775e; --home-tint:#e4f7ef;
+    }
+    [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > :nth-child(4) {
+        --home-ink:#a65c18; --home-tint:#fff2e3;
+    }
+    @media(max-width:1100px) {
+        [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) {
+            display:grid !important;
+            grid-template-columns: repeat(auto-fit,minmax(min(9.5rem,100%),1fr));
+        }
+        [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div { width:100% !important; }
     }
     div[data-testid="stMetric"]:hover {
         transform: translateY(-2px);
@@ -23858,33 +23663,11 @@ def _inject_statistics_dashboard_styles():
         font-weight: 720;
         letter-spacing: 0;
     }
-    .stats-source-row {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin: 2px 0 14px 2px;
-        color: #5f6472;
-        font-size: 0.88rem;
-        line-height: 1.35;
-    }
-    .stats-source-badge {
-        display: inline-flex;
-        align-items: center;
-        min-height: 1.45rem;
-        padding: 0.1rem 0.58rem;
-        border-radius: 999px;
-        background: #f5f3ff;
-        color: #5b21b6;
-        border: 1px solid rgba(109, 40, 217, 0.14);
-        font-size: 0.78rem;
-        font-weight: 720;
-        white-space: nowrap;
-    }
-    .stats-source-detail {
-        color: #7b8190;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+    .mc-home-heading {
+        margin: 0 0 .75rem;
+        font-size: 1.85rem;
+        font-weight: 750;
+        line-height: 1.3;
     }
     .stats-breakdown {
         margin: 8px 0 18px;
@@ -23912,20 +23695,8 @@ def _inject_statistics_dashboard_styles():
 
 
 def _render_statistics_headline(stats):
-    st.markdown(
-        f"""
-        <div class="stats-source-row">
-            <span>数据来源</span>
-            <span class="stats-source-badge">{html.escape(stats.get("source_label", "未知"))}</span>
-            <span class="stats-source-detail">{html.escape(stats.get("source_detail", ""))}</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
     if stats.get("fallback_error"):
         st.caption(stats["fallback_error"])
-    elif stats.get("sqlite_primary"):
-        st.caption("当前统计已直接读取 SQLite 正式库；CSV 和旧 TeX 只作为旧安装环境的兼容兜底。")
 
     from services.database_service import DEFAULT_DATABASE_PATH
 
@@ -23948,15 +23719,39 @@ def _render_statistics_headline(stats):
     metric_columns[5].metric("数据库大小", database_size_text)
 
 
+@st.dialog("查看试卷", width="large")
+def _show_home_paper(paper_id, name):
+    from services.database_service import DEFAULT_DATABASE_PATH
+    from services.paper_service import list_paper_questions
+
+    questions = list_paper_questions(DEFAULT_DATABASE_PATH, paper_id)
+    if not questions:
+        st.info("这份试卷目前没有关联题目。")
+        return
+    st.subheader(name, anchor=False)
+    page_size = 5
+    pages = (len(questions) + page_size - 1) // page_size
+    page = st.selectbox(
+        "选择题目范围", range(pages), key=f"home_paper_page_{paper_id}",
+        format_func=lambda i: f"第 {i * page_size + 1}–{min((i + 1) * page_size, len(questions))} 题，共 {len(questions)} 题",
+    )
+    token = database_change_token(DEFAULT_DATABASE_PATH)
+    for item in questions[page * page_size:(page + 1) * page_size]:
+        payload = _db_preview_question_payload(DEFAULT_DATABASE_PATH, item["question_id"], token)
+        st.divider()
+        st.caption(f'第 {item["question_number"]}{item["sub_number"] or ""} 题 · {item["question_id"]}')
+        render_question_preview(payload["legacy_tex"], prepared_markdown=payload["preview_markdown"])
+
+
 def render_statistics_dashboard():
     from sqlite3 import Error as SQLiteError
 
     from services.statistics_service import StatisticsSnapshotChanged, statistics_change_token
     from utils.charts import generate_activity_curve_html, generate_heatmap_html
-    from utils.statistics_distribution import generate_distribution_overview_html
+    from components.bank_home import render_home_workspace
 
-    st.markdown("### 📊 数据统计")
     _inject_statistics_dashboard_styles()
+    st.markdown('<h2 class="mc-home-heading">题库主页</h2>', unsafe_allow_html=True)
     headline_slot = st.empty()
     headline = None
     db_token = database_change_token()
@@ -23970,16 +23765,14 @@ def render_statistics_dashboard():
         with headline_slot.container():
             _render_statistics_headline(headline)
 
-    loading_message = "正在读取活动和分布统计…" if headline is not None else "正在读取题库统计…"
+    loading_message = "正在读取题库活动…" if headline is not None else "正在读取题库统计…"
     with st.spinner(loading_message):
         stats = get_statistics()
     if headline is None or any(stats.get(key) != value for key, value in headline.items()):
         with headline_slot.container():
             _render_statistics_headline(stats)
 
-    st.write("")
-
-    # 活跃趋势先于分布图，保留用户对近期数据变化的第一视线。
+    render_home_workspace(Path(BASE_DIR) / "Test Paper Group" / "导出文件", _show_home_paper)
     activity_columns = st.columns(2, gap="medium")
     with activity_columns[0]:
         st.markdown('<div class="stats-chart-title">📅 活跃题目热力图</div>', unsafe_allow_html=True)
@@ -23991,9 +23784,6 @@ def render_statistics_dashboard():
         st.markdown('<div class="stats-chart-title">⏱️ 活跃时段曲线</div>', unsafe_allow_html=True)
         components.html(generate_activity_curve_html(stats.get("hourly_activity_by_day", {})), height=300)
 
-    st.write("")
-
-    components.html(generate_distribution_overview_html(stats), height=900, scrolling=False)
 
 # ================= 页面：项目介绍 =================
 def _render_project_manual():
@@ -24190,7 +23980,7 @@ def _render_project_overview():
 
 - 🔁 索引可通过扫描全库重新生成（以 `.tex` 为准）
 - ✅ 即便 CSV 丢失，也能依靠 `.tex` 里的 Label Data 重新构建
-    - 🚀 数据统计优先读取 SQLite 正式库；CSV 只作为旧安装环境下的兼容缓存
+    - 🚀 题库主页优先读取 SQLite 正式库，CSV 用于兼容旧安装环境。
 - 🧯 CSV 写入前会做基础校验，降低重复 ID、关键字段缺失导致索引损坏的风险
 
 （对应脚本：`utils/init_csv_index.py`）
@@ -24206,7 +23996,7 @@ def _render_project_overview():
 - `utils/csv_ops.py`：题库索引的读取、写入、增量更新与字段解析
 - `utils/latex_ops.py`：LaTeX 题目结构处理、TikZ 提取、题目重命名与保存辅助
 - `utils/tikz_ops.py`：TikZ 编译、缓存与预览渲染
-- `utils/charts.py`：数据统计页面的图表渲染
+- `utils/charts.py`：题库主页的图表渲染
 - `services/file_service.py`：原子写入、覆盖备份等文件安全能力
 - `services/ai_service.py`：AI 接口地址规范化、请求封装与 JSON 提取
 - `services/question_service.py`：题目创建、查重指纹和重复题扫描
@@ -24279,7 +24069,7 @@ def _render_project_overview():
 
 | 入口 | 主要用途 | 使用时需要确认 |
 | --- | --- | --- |
-| 数据统计 | 查看题库规模、分类分布和活动情况 | 留意数据源提示；统计结果可能有短时间缓存 |
+| 题库主页 | 查看题库规模、最近试卷和活动情况 | 在试题筛选栏查看知识板块、题型分布和试卷类型 |
 | 录入新题 | 手动录题、图片/PDF 识别、批量录入与草稿审核 | 识别结果先核对，再执行提交；AI 配置按所用识别方式设置 |
 | 全局浏览与编辑 | 筛选正式题目、阅读源码与预览、修改单题 | 浏览默认只读；进入单题编辑后才显示保存操作 |
 | 组卷服务 | 选题、整理试题篮、使用模板导出 | 核对题目顺序、答案与图片；PDF 编译依赖本机 LaTeX 环境 |
@@ -25177,6 +24967,16 @@ def render_duplicate_question_preview_panel(question_id: str, *, db_path: str | 
         _render_preview_with_inline_assets(preview_markdown)
 
 
+def _reset_floating_search(prefix):
+    defaults = {
+        "keyword_input": "", "keyword": "", "page": 1, "source_kind": "全部来源类型",
+        "paper_series": "全部卷别", "year": "全部年份", "chapter": "全部板块",
+        "source": "全部来源", "type": "__all__", "difficulty": "全部难度",
+    }
+    for suffix, value in defaults.items():
+        st.session_state[prefix + suffix] = value
+
+
 def _render_exact_search_floating_contents() -> None:
     """Render the familiar SQLite exact-search controls inside the floating panel."""
     from services.database_service import DEFAULT_DATABASE_PATH
@@ -25196,12 +24996,8 @@ def _render_exact_search_floating_contents() -> None:
     with search_col:
         search_clicked = st.button("开始搜索", key=f"{prefix}apply", type="primary", use_container_width=True)
     with clear_col:
-        clear_clicked = st.button("清空条件", key=f"{prefix}clear", use_container_width=True)
-    if clear_clicked:
-        st.session_state[f"{prefix}keyword_input"] = ""
-        st.session_state[f"{prefix}keyword"] = ""
-        st.session_state[f"{prefix}page"] = 1
-        st.rerun(scope="fragment")
+        st.button("清空条件", key=f"{prefix}clear", use_container_width=True,
+                  on_click=_reset_floating_search, args=(prefix,))
     if search_clicked:
         st.session_state[f"{prefix}keyword"] = str(keyword or "").strip()
         st.session_state[f"{prefix}page"] = 1
@@ -25222,8 +25018,9 @@ def _render_exact_search_floating_contents() -> None:
         str(item) for item in base_options.get("paper_series") or []
     ]
     paper_series_labels = {
+        "全部卷别": "全部卷别",
         "__UNMARKED_SOURCE__": "未标记来源",
-        **{code: f"{code} ({PAPER_TYPES.get(code, code)})" for code in paper_series_options if code != "__UNMARKED_SOURCE__"},
+        **{code: f"{code} ({PAPER_TYPES.get(code, code)})" for code in paper_series_options if code not in {"全部卷别", "__UNMARKED_SOURCE__"}},
     }
     source_kind_col, paper_series_col = st.columns(2, gap="small")
     with source_kind_col:
@@ -25349,8 +25146,8 @@ def render_advanced_search_floating_panel():
             background: #faf8ff !important;
             box-shadow: 0 18px 42px rgba(36, 28, 52, 0.22) !important;
         }
-        body:has(.mc-advanced-floating-anchor) div[data-testid="stVerticalBlockBorderWrapper"]:has(.mc-advanced-floating-anchor) {
-            position: fixed !important; right: 18px !important; left: auto !important; top: 50vh !important;
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > :is(.element-container,[data-testid="stElementContainer"]) .mc-advanced-floating-anchor) {
+            position: fixed !important; right: 7rem !important; left: auto !important; top: 50vh !important;
             transform: translateY(-50%) !important; width: 720px !important; height: 680px !important;
             max-width: calc(100vw - 96px) !important; max-height: calc(100vh - 112px) !important;
             min-width: 520px !important; min-height: 360px !important; z-index: 1005 !important;
@@ -25477,7 +25274,6 @@ def render_advanced_search_floating_panel():
                 if (panel) {
                     panel.classList.add('mc-advanced-floating-panel');
                     panel.classList.remove('mc-advanced-floating-collapsed');
-                    ['width', 'min-width', 'max-width', 'height', 'min-height', 'max-height', 'left', 'right', 'top', 'transform', 'overflow', 'margin', 'padding', 'box-sizing'].forEach((property) => panel.style.removeProperty(property));
                 }
                 const collapsedMarker = find('.mc-advanced-floating-collapsed-anchor');
                 const collapsed = collapsedMarker ? collapsedMarker.closest('div[data-testid="stVerticalBlockBorderWrapper"]') : null;
@@ -25517,15 +25313,15 @@ def render_advanced_search_floating_panel():
                 const saved = (name, fallback) => Number(window.parent.localStorage.getItem(name) || fallback);
                 panel.style.setProperty('width', `${clamp(saved('mcAdvancedSearchWidth', 720), 520, Math.max(560, window.parent.innerWidth - 96))}px`, 'important');
                 panel.style.setProperty('height', `${clamp(saved('mcAdvancedSearchHeight', 680), 360, Math.max(400, window.parent.innerHeight - 112))}px`, 'important');
-                const x = Number(window.parent.localStorage.getItem('mcAdvancedSearchX'));
-                const y = Number(window.parent.localStorage.getItem('mcAdvancedSearchY'));
+                const x = saved('mcAdvancedSearchX', NaN);
+                const y = saved('mcAdvancedSearchY', NaN);
                 if (Number.isFinite(x) && Number.isFinite(y)) {
                     panel.style.setProperty('left', `${clamp(x, 72, Math.max(72, window.parent.innerWidth - panel.offsetWidth - 12))}px`, 'important');
                     panel.style.setProperty('top', `${clamp(y, 12, Math.max(12, window.parent.innerHeight - 90))}px`, 'important');
                     panel.style.setProperty('right', 'auto', 'important');
                     panel.style.setProperty('transform', 'none', 'important');
                 } else {
-                    panel.style.setProperty('right', '22px', 'important');
+                    panel.style.setProperty('right', window.parent.innerWidth > 980 ? '7rem' : '12px', 'important');
                     panel.style.setProperty('top', '50vh', 'important');
                     panel.style.setProperty('transform', 'translateY(-50%)', 'important');
                 }
@@ -25552,6 +25348,7 @@ def render_advanced_search_floating_panel():
                     const rect = panel.getBoundingClientRect();
                     const x = clamp(event.clientX - ox, 72, Math.max(72, window.parent.innerWidth - rect.width - 12));
                     const y = clamp(event.clientY - oy, 12, Math.max(12, window.parent.innerHeight - 90));
+                    panel.style.setProperty('transform', 'none', 'important');
                     panel.style.setProperty('left', `${x}px`, 'important'); panel.style.setProperty('top', `${y}px`, 'important'); panel.style.setProperty('right', 'auto', 'important');
                     window.parent.localStorage.setItem('mcAdvancedSearchX', x); window.parent.localStorage.setItem('mcAdvancedSearchY', y);
                 });
@@ -25699,7 +25496,7 @@ def main():
     inject_custom_css()
 
     api_nav_option = "🔑\nAPI设置"
-    stats_nav_option = "📊\n数据统计"
+    stats_nav_option = "🏠\n题库主页"
     entry_nav_option = "📝\n录入新题"
     sqlite_entry_nav_option = "✍️\n录入问题"
     browse_nav_option = "🔍\n全局浏览\n与编辑"
@@ -25735,6 +25532,7 @@ def main():
         "🏷️\n知识与方法试用": taxonomy_nav_option,
         "API设置": api_nav_option,
         "数据统计": stats_nav_option,
+        "题库主页": stats_nav_option,
         "录入新题": entry_nav_option,
         "录入问题": entry_nav_option,
         "全局浏览\n与编辑": browse_nav_option,
@@ -26325,8 +26123,7 @@ def main():
                 st.session_state["navigation_layout"] = "sidebar"
                 st.rerun()
         with top_api_column:
-            if st.button("API设置", key="top_nav_api_settings", use_container_width=True):
-                _select_main_navigation(api_nav_option)
+            _api_settings_launcher()
     else:
         # --- 左侧：全局导航 ---
         with st.sidebar:
@@ -26391,9 +26188,10 @@ def main():
             </style>
             """, unsafe_allow_html=True)
 
+            _api_settings_launcher(sidebar=True)
             st.radio(
                 "工作流导航",
-                nav_options,
+                [option for option in nav_options if option != api_nav_option],
                 label_visibility="collapsed",
                 key="main_sidebar_radio",
                 on_change=_on_main_sidebar_nav_change,
@@ -26434,26 +26232,34 @@ def main():
         from services.question_db_service import get_question_bank_availability
 
         _render_sqlite_migration_onboarding_notice("browse")
+        render_exam_floating_basket(from_browse=True)
         sqlite_availability = get_question_bank_availability(DEFAULT_DATABASE_PATH)
         if get_browse_default_source() == QUESTION_SOURCE_SQLITE and sqlite_availability.get("ready_for_browse"):
+            render_surface_quick_actions("sqlite-browse", scroll_target=".mc-db-browse-left-anchor")
             _render_sqlite_selection_workspace(
                 "browse",
-                allow_exam_basket=False,
+                allow_exam_basket=True,
+                show_quick_actions=False,
                 right_heading="### 全局浏览与编辑",
                 question_columns=2,
             )
-            # Keep browse content in the document flow; the old floating shell
-            # could capture the entire page when Streamlit changed wrappers.
         else:
             if get_browse_default_source() == QUESTION_SOURCE_SQLITE and not sqlite_availability.get("ready_for_browse"):
                 st.caption("SQLite 正式库暂无可浏览题目，已回退旧 TeX 浏览。")
             page_browse()
+        render_advanced_search_floating_panel()
     elif selected_nav == taxonomy_nav_option:
         from components.exam_taxonomy_pilot import render_exam_taxonomy_pilot
+
+        def taxonomy_quick_tools():
+            render_exam_floating_basket(from_browse=True)
+            render_surface_quick_actions("taxonomy")
+            render_advanced_search_floating_panel()
 
         render_exam_taxonomy_pilot(
             _render_taxonomy_preview, _format_taxonomy_stem,
             basket_button=_db_preview_exam_basket_button,
+            quick_tools=taxonomy_quick_tools,
         )
     elif selected_nav == sqlite_nav_option:
         from services.database_service import DEFAULT_DATABASE_PATH

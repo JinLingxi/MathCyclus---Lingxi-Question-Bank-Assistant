@@ -202,14 +202,14 @@ shapes.callouts,decorations.pathreplacing}
 % 页面设置
 \geometry{left=2.0cm,right=2.0cm,top=2.0cm,bottom=2.0cm,headheight=15pt}
 
-\setlength{\parskip}{1em}
+\setlength{\parskip}{1em} 
 
 % 抑制排版警告
 \raggedbottom
-\hbadness=10000
+\hbadness=10000 
 \vbadness=10000
-\hfuzz=50pt
-\vfuzz=50pt
+\hfuzz=50pt 
+\vfuzz=50pt 
 
 
 %----------------------------------------------------------------------------------
@@ -409,7 +409,7 @@ shapes.callouts,decorations.pathreplacing}
 
 % 修改您现有的secref命令 - 修复递归错误
 \newcommand{\secref}[1]{%
-  \textcolor{structure}{\bfseries 第\ref{section:#1}节}%
+  \textcolor{structure}{\bfseries 第\ref{section:#1}节}%  
 }
 
 \newcommand{\seclabel}[1]{%
@@ -422,7 +422,7 @@ shapes.callouts,decorations.pathreplacing}
 
 % 修改您现有的secref命令 - 修复递归错误
 \newcommand{\subsecref}[1]{%
-  \textcolor{structure}{\bfseries 第\ref{subsection:#1}小节}%
+  \textcolor{structure}{\bfseries 第\ref{subsection:#1}小节}%  
 }
 
 \newcommand{\subseclabel}[1]{%
@@ -644,7 +644,7 @@ IfNoValueTF={#3}{}{#3}
 
 % 模式开关：默认按年份（Mode A），开启后按板块（Mode B）
 \newif\ifByTopic
-\ByTopicfalse
+\ByTopicfalse 
 \newcommand{\CurrentTopic}{}
 
 % 辅助命令：判断字符串是否相等
@@ -680,48 +680,48 @@ IfNoValueTF={#3}{}{#3}
   \fi
 }{}
 
-\usepackage{multirow}
-\usepackage{amsmath}
-\renewcommand{\thefootnote}{[\arabic{footnote}]}
+\usepackage{multirow} 
+\usepackage{amsmath} 
+\renewcommand{\thefootnote}{[\arabic{footnote}]} 
 
 
-% ==================================================
-% 答案显示模式设置
-% 0: 正常显示答案 (Show Answer)
-% 1: 隐藏答案但保留篇幅空白 (Phantom Space)
-% 2: 隐藏答案并保留固定空白 (Fixed Space)
-% 3: 完全隐藏答案不留白 (No Space)
-\def\solutionmode{0} %在此处修改数字即可切换模式
+% ================================================== 
+% 答案显示模式设置 
+% 0: 正常显示答案 (Show Answer) 
+% 1: 隐藏答案但保留篇幅空白 (Phantom Space) 
+% 2: 隐藏答案并保留固定空白 (Fixed Space) 
+% 3: 完全隐藏答案不留白 (No Space) 
+\def\solutionmode{0} %在此处修改数字即可切换模式 
 
-\NewDocumentEnvironment{solutions}{ O{【解答】} O{} O{} +b }{%
-  \ifcase\solutionmode\relax
-    % Mode 0: 正常显示
-    \par\noindent{\textcolor{main}{\bfseries \if\relax\detokenize{#1}\relax 【解答】\else #1\fi}}\,%
-    #4%
-    \par\vspace{\baselineskip}%
-  \or
-    % Mode 1: 留白篇幅长度
-    \par\noindent{\textcolor{main}{\bfseries \if\relax\detokenize{#1}\relax 【解答】\else #1\fi}}\,%
-    \phantom{%
-      \parbox[t]{\linewidth}{%
-         \renewenvironment{figure}[1][]{\center\captionsetup{type=figure}}{\endcenter}%
-         \renewenvironment{table}[1][]{\center\captionsetup{type=table}}{\endcenter}%
-         #4%
-      }%
-    }%
-    \par\vspace{\baselineskip}%
-  \or
-    % Mode 2: 留白固定长度 (默认 5cm，可按需调整)
-    \par\noindent{\textcolor{main}{\bfseries \if\relax\detokenize{#1}\relax 【解答】\else #1\fi}}\,%
-    %\vspace*{5cm}%
-    \newpage
-    \quad
-    \newpage
-    \par\vspace{\baselineskip}%
-  \or
-    % Mode 3: 不留白 (什么都不显示)
-    % Do nothing
-  \fi
+\NewDocumentEnvironment{solutions}{ O{【解答】} O{} O{} +b }{% 
+  \ifcase\solutionmode\relax 
+    % Mode 0: 正常显示 
+    \par\noindent{\textcolor{main}{\bfseries \if\relax\detokenize{#1}\relax 【解答】\else #1\fi}}\,% 
+    #4% 
+    \par\vspace{\baselineskip}% 
+  \or 
+    % Mode 1: 留白篇幅长度 
+    \par\noindent{\textcolor{main}{\bfseries \if\relax\detokenize{#1}\relax 【解答】\else #1\fi}}\,% 
+    \phantom{% 
+      \parbox[t]{\linewidth}{% 
+         \renewenvironment{figure}[1][]{\center\captionsetup{type=figure}}{\endcenter}% 
+         \renewenvironment{table}[1][]{\center\captionsetup{type=table}}{\endcenter}% 
+         #4% 
+      }% 
+    }% 
+    \par\vspace{\baselineskip}% 
+  \or 
+    % Mode 2: 留白固定长度 (默认 5cm，可按需调整) 
+    \par\noindent{\textcolor{main}{\bfseries \if\relax\detokenize{#1}\relax 【解答】\else #1\fi}}\,% 
+    %\vspace*{5cm}% 
+    \newpage 
+    \quad 
+    \newpage 
+    \par\vspace{\baselineskip}% 
+  \or 
+    % Mode 3: 不留白 (什么都不显示) 
+    % Do nothing 
+  \fi 
 }{}
 
 \NewDocumentEnvironment{answer}{ O{【答案】} O{} O{} +b }{%
@@ -791,3 +791,5 @@ IfNoValueTF={#3}{}{#3}
 
 
 \end{document}
+
+

@@ -86,11 +86,11 @@ def list_samples(conn):
     result = defaultdict(list)
     for row in conn.execute("""SELECT s.* FROM pilot_exam_source s JOIN pilot_sample USING(question_id)
         UNION
-        SELECT e.question_id, 'JC', NULL,
+        SELECT e.question_id, b.source_code, NULL,
                b.title || CASE WHEN b.volume <> '' THEN ' · ' || b.volume ELSE '' END ||
                CASE WHEN e.page_number IS NOT NULL THEN ' · 第 ' || e.page_number || ' 页' ELSE '' END
         FROM pilot_sample JOIN book_exercise_question e USING(question_id)
-        JOIN book b USING(book_id) WHERE b.source_code='JC'
+        JOIN book b USING(book_id) WHERE b.source_code IN ('JC','JF')
         ORDER BY question_id, paper_series, year DESC, paper_name"""):
         result[row["question_id"]].append(dict(row))
     return dict(result)

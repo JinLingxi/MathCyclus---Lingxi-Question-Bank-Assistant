@@ -33,6 +33,19 @@ class ReviewNotesTest(unittest.TestCase):
             connect.assert_not_called()
 
     def test_disputed_graph_keeps_warning_after_correction(self):
-        rule = flags._rules()["Q053521"]
-        self.assertEqual(len(set(rule["versions"])), 2)
-        self.assertIn("换题", rule["note"])
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE question(question_id,question_type_id,stem_tex,"
+                     "choices_json,answer_tex,solution_tex)")
+        conn.execute("INSERT INTO question VALUES ('Q1',1,'x','[]','A','s')")
+        def version():
+            return flags.revision_key(conn.execute("SELECT * FROM question").fetchone())
+        old = version()
+        conn.execute("UPDATE question SET answer_tex='B'")
+        rules = {"Q1": dict(note="换题", versions=[old, version()])}
+        with patch.object(flags, "_rules", return_value=rules), patch.object(
+                flags, "readonly_database_connection", return_value=nullcontext(conn)):
+            for answer in ("A", "B"):
+                conn.execute("UPDATE question SET answer_tex=?", (answer,))
+                self.assertEqual(flags.exam_review_notes(None, [{"question_id": "Q1"}]), {"换题": ["Q1"]})

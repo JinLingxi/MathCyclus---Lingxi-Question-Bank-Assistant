@@ -63,23 +63,6 @@ def ensure_inside_project(path: Path) -> None:
         raise ValueError(f"路径不在项目目录内：{path}") from exc
 
 
-# Migration 0011 shipped as LF in Git and as CRLF in a Windows installation.
-# Accept only these exact bytes. Keep the applied checksum and raw-file checks intact.
-_HIERARCHY_CHECKSUMS = frozenset({
-    "6837fece48f9c19bd4b293ccd3c71d3c00f914069e404499c90cab71589df775",
-    "52ff907181ad19d542002f683d4f330cdb8051288b0555fddef867d673954383",
-})
-
-
-def _matches_applied_checksum(migration: MigrationFile, recorded: str) -> bool:
-    return recorded == migration.checksum or (
-        migration.filename == "0011_import_batch_hierarchy.sql"
-        and migration.version == 11
-        and recorded in _HIERARCHY_CHECKSUMS
-        and migration.checksum in _HIERARCHY_CHECKSUMS
-    )
-
-
 def list_migration_files(migrations_dir: str | os.PathLike[str] | None = None) -> list[MigrationFile]:
     directory = Path(migrations_dir or DEFAULT_MIGRATIONS_DIR)
     if not directory.is_absolute():
@@ -173,7 +156,7 @@ def migration_status(
         if not applied_item:
             pending.append(migration)
             continue
-        if applied_item.get("checksum") and not _matches_applied_checksum(migration, applied_item["checksum"]):
+        if applied_item.get("checksum") and applied_item["checksum"] != migration.checksum:
             checksum_mismatches.append(
                 {
                     "version": migration.version,

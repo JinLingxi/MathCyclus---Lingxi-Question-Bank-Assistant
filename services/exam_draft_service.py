@@ -23,6 +23,9 @@ EXAM_SETTING_KEYS = (
     "db_browse_merge_chapters",
     "db_browse_source_kind", "db_browse_paper_series", "db_browse_source", "db_browse_source_question_number",
     "db_browse_type_id", "db_browse_difficulty",
+    "db_browse_task_stars", "db_browse_task_thinking", "db_browse_task_calculation",
+    "db_browse_task_integration", "db_browse_task_information", "db_browse_task_scope",
+    "db_browse_literacy", "db_browse_literacy_aux", "db_browse_literacy_status",
     "exam_taxonomy_knowledge", "exam_taxonomy_method", "exam_taxonomy_mode", "exam_taxonomy_part",
 )
 
@@ -64,6 +67,7 @@ def capture_exam_workspace(state) -> dict:
         "smart_active": bool(state.get("ai_exam_active")),
         "settings": {**state.get("exam_draft_settings", {}), **capture_exam_settings(state)},
         "initial": initial,
+        "blueprint": state.get("exam_blueprint"),
     }
 
 
@@ -75,7 +79,13 @@ def restore_exam_workspace(state, workspace: dict) -> None:
         settings.setdefault("db_browse_merge_chapters", False)
     if "smart_exam_range" in settings:
         settings["smart_exam_range"] = tuple(settings["smart_exam_range"])
+    blueprint = workspace.get("blueprint")
+    if blueprint:
+        from services.exam_blueprint import normalize
+        blueprint = {"name": str(blueprint["name"]), "rows": normalize(blueprint["rows"])}
     restored = {
+        "exam_blueprint": blueprint, "exam_show_blueprint": bool(blueprint),
+        "bp_next": "本次已启用" if blueprint else "自定义",
         **settings, "exam_theme": workspace["theme"], "exam_theme_select": workspace["theme"],
         "exam_mode_stage": workspace["stage"], "exam_selection_source": workspace["source"],
         "exam_draft_source": workspace["source"], "exam_q_count_input": workspace["target_count"],
@@ -90,6 +100,8 @@ def restore_exam_workspace(state, workspace: dict) -> None:
         if (key in EXAM_SETTING_KEYS or str(key).startswith(("smart_exam_", "blk_title_", "blk_content_"))
                 or key in {"exam_export_filename", "exam_pending_count", "exam_expanded_q"}):
             state.pop(key, None)
+    for key in ("exam_swap_undo","_swap_context","_swap_batch"):
+        state.pop(key, None)
     state.update(restored)
 
 

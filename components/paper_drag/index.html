@@ -1,0 +1,153 @@
+﻿<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>纸面移题</title>
+<body style="margin:0"><script>
+"use strict";
+const send = (type, data) => parent.postMessage({isStreamlitMessage:true,type:"streamlit:"+type,...data}, location.origin);
+const doc = parent.document;
+const events = new AbortController();
+let view, drag = null, pending = null;
+function listen(el,type,fn) {
+  el.addEventListener(type,fn,{capture:true,signal:events.signal});
+}
+function scrollParent(el) {
+  for(let p=el.parentElement;p;p=p.parentElement) {
+    if (/auto|scroll/.test(parent.getComputedStyle(p).overflowY) && p.scrollHeight>p.clientHeight) return p;
+  }
+  return doc.scrollingElement;
+}
+function clearTarget(t) {
+  if(!t) return;
+  t.slot.classList.remove("mc-drop-target","mc-drop-pending","mc-drop-after");
+  t.heading.classList.remove("mc-drop-before");
+  t.divider?.removeAttribute("data-move");
+}
+function markTarget(t,from,waiting=false) {
+  t.slot.classList.add(waiting?"mc-drop-pending":"mc-drop-target");
+  if(t.pos>from) t.slot.classList.add("mc-drop-after");
+  else t.heading.classList.add("mc-drop-before");
+  t.divider?.setAttribute("data-move","第 "+(from+1)+" 题 → 第 "+(t.pos+1)+" 题");
+}
+function finish() {
+  const d=drag;
+  if (!d) return;
+  drag=null;
+  parent.cancelAnimationFrame(d.frame);
+  d.observer.disconnect();
+  d.handle.classList.remove("mc-drag-active");
+  doc.body.classList.remove("mc-moving-paper");
+  clearTarget(d.target);
+  if(d.handle.hasPointerCapture(d.id)) d.handle.releasePointerCapture(d.id);
+}
+function clearPending() {
+  if (!pending) return;
+  clearTarget(pending.target);
+  parent.clearTimeout(pending.timer);
+  pending=null;
+}
+function measure(d) {
+  // Cache coordinates in scroll space. Motion alone does not invalidate this geometry.
+  const offset=d.scroller.scrollTop;
+  const bounds=d.scroller.getBoundingClientRect();
+  d.top=Math.max(bounds.top,0);
+  d.bottom=Math.min(parent.innerHeight,bounds.bottom);
+  for(const t of d.targets) {
+    const r=t.slot.getBoundingClientRect();
+    t.left=r.left; t.right=r.right;
+    t.top=r.top+offset; t.bottom=r.bottom+offset;
+  }
+  d.invalid=false;
+}
+function pick(d,y) {
+  let best=null, distance=Infinity;
+  for(const t of d.targets) {
+    const dx=Math.max(t.left-d.x,d.x-t.right,0);
+    const dy=Math.max(t.top-y,y-t.bottom,0);
+    if(dx>25 || dy>32) continue;
+    const score=dx*dx+dy*dy;
+    if(score<distance) {distance=score;best=t;}
+    if(!score) break;
+  }
+  return best;
+}
+function draw(time) {
+  const d=drag;
+  if (!d) return;
+  d.frame=0;
+  if (!d.handle.isConnected || !window.frameElement?.isConnected) return finish();
+  if (d.invalid) measure(d);
+  const offset=d.scroller.scrollTop;
+  const elapsed=Math.min(32,time-d.last);
+  d.last=time;
+  const edge=76;
+  const speed=Math.max(-1,Math.min(1,(d.y<d.top+edge?d.y-d.top-edge:Math.max(0,d.y-d.bottom+edge))/edge));
+  const next=Math.max(0,Math.min(d.scroller.scrollHeight-d.scroller.clientHeight,
+                       offset+Math.sign(speed)*speed*speed*elapsed*1.05));
+  const t=pick(d,d.y+next);
+  if(Math.abs(next-offset)>.5) d.scroller.scrollTop=next;
+  if (d.target!==t) {
+    clearTarget(d.target);
+    d.target=t;
+    if(t && t.pos!==d.from) markTarget(t,d.from);
+  }
+  if(Math.abs(next-offset)>.5) schedule();
+}
+function schedule() {
+  if(drag?.moving && !drag.frame) drag.frame=parent.requestAnimationFrame(draw);
+}
+listen(doc,"pointerdown",e=>{
+  const handle=e.target.closest?.(".mc-paper-grip");
+  if (!handle || !view || drag || pending || !e.isPrimary || e.button!==0) return;
+  const targets=Array.from(doc.querySelectorAll(".mc-paper-grip"),node=>{
+    const heading=node.closest('[data-testid="stHorizontalBlock"]');
+    const slot=heading?.parentElement.closest('[data-testid="stVerticalBlock"]');
+    return {pos:Number(node.dataset.pos),heading,slot,divider:slot?.querySelector(".mc-sheet-break")};
+  }).filter(t=>t.slot && t.pos>=view.first && t.pos<=view.last);
+  const from=Number(handle.dataset.pos);
+  const origin=targets.find(t=>t.pos===from);
+  if(!origin) return;
+  e.preventDefault();
+  handle.setPointerCapture(e.pointerId);
+  const observer=new parent.ResizeObserver(()=>{if(drag){drag.invalid=true;schedule();}});
+  for(const t of targets)observer.observe(t.slot);
+  drag={id:e.pointerId,handle,from,targets,x:e.clientX,y:e.clientY,moving:false,
+        scroller:scrollParent(handle),observer,last:parent.performance.now(),invalid:true};
+});
+listen(doc,"pointermove",e=>{
+  if(!drag || e.pointerId!==drag.id) return;
+  if(!drag.moving) {
+    if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<4) return;
+    drag.moving=true;
+    drag.handle.classList.add("mc-drag-active");
+    doc.body.classList.add("mc-moving-paper");
+  }
+  drag.x=e.clientX;drag.y=e.clientY;schedule();
+});
+listen(doc,"scroll",schedule);
+listen(parent,"resize",()=>{if(drag){drag.invalid=true;schedule();}});
+listen(doc,"pointerup",e=>{
+  if(!drag || e.pointerId!==drag.id) return;
+  if(!drag.moving) return finish();
+  if(drag.invalid) measure(drag);
+  drag.x=e.clientX;
+  const {from}=drag;
+  const destination=pick(drag,e.clientY+drag.scroller.scrollTop);
+  finish();
+  if(destination && destination.pos!==from) {
+    markTarget(destination,from,true);
+    pending={target:destination,timer:parent.setTimeout(clearPending,2500)};
+    send("setComponentValue",{value:{from,to:destination.pos,token:view.token},dataType:"json"});
+  }
+});
+listen(doc,"pointercancel",finish);
+listen(doc,"lostpointercapture",e=>{if(drag && drag.id===e.pointerId)finish()});
+listen(doc,"keydown",e=>{if(e.key==="Escape")finish()});
+listen(parent,"blur",finish);
+window.addEventListener("pagehide",()=>{finish();clearPending();events.abort()});
+window.addEventListener("message",e=>{
+  if(e.source!==parent || e.data?.type!=="streamlit:render")return;
+  if(view?.token!==e.data.args.token){finish();clearPending();}
+  view=e.data.args;
+  send("setFrameHeight",{height:0});
+});
+send("componentReady",{apiVersion:1});
+</script></body></html>

@@ -15,7 +15,7 @@
 %----------------------------------------------------------------------------------
 % 中文支持
 
-\RequirePackage{tocloft}
+\RequirePackage{tocloft} 
 
 \renewcommand\cftchapdotsep{0.5}%虚线间隔
 \renewcommand{\cftdot}{$\cdot$}
@@ -29,7 +29,7 @@
 \renewcommand\cftsubsecfont{\kaishu\zihao{-4}}
 %\renewcommand\cftchappagefont{\mdseries}
 \setlength\cftbeforetoctitleskip{-20pt}				%
-\setlength\cftaftertoctitleskip{18pt}
+\setlength\cftaftertoctitleskip{18pt}						
 \setlength{\cftsubsecindent}{0pt}					%设置subsubsection不缩进
 \setlength{\cftsecindent}{0pt}						   %设置section部分不缩进
 
@@ -250,14 +250,14 @@ shapes.callouts,decorations.pathreplacing}
 % 页面设置
 \geometry{left=2.0cm,right=2.0cm,top=2.0cm,bottom=2.0cm,headheight=15pt}
 
-\setlength{\parskip}{1em}
+\setlength{\parskip}{1em} 
 
 % 抑制排版警告
 \raggedbottom
-\hbadness=10000
+\hbadness=10000 
 \vbadness=10000
-\hfuzz=50pt
-\vfuzz=50pt
+\hfuzz=50pt 
+\vfuzz=50pt 
 
 
 %----------------------------------------------------------------------------------
@@ -470,7 +470,7 @@ shapes.callouts,decorations.pathreplacing}
 
 % 修改您现有的secref命令 - 修复递归错误
 \newcommand{\secref}[1]{%
-  \textcolor{structure}{\bfseries 第\ref{section:#1}节}%
+  \textcolor{structure}{\bfseries 第\ref{section:#1}节}%  
 }
 
 \newcommand{\seclabel}[1]{%
@@ -483,7 +483,7 @@ shapes.callouts,decorations.pathreplacing}
 
 % 修改您现有的secref命令 - 修复递归错误
 \newcommand{\subsecref}[1]{%
-  \textcolor{structure}{\bfseries 第\ref{subsection:#1}小节}%
+  \textcolor{structure}{\bfseries 第\ref{subsection:#1}小节}%  
 }
 
 \newcommand{\subseclabel}[1]{%
@@ -691,7 +691,7 @@ IfNoValueTF={#3}{}{#3}
 
 % 模式开关：默认按年份（Mode A），开启后按板块（Mode B）
 \newif\ifByTopic
-\ByTopicfalse
+\ByTopicfalse 
 \newcommand{\CurrentTopic}{}
 
 % 辅助命令：判断字符串是否相等

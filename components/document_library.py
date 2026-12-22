@@ -23,7 +23,7 @@ from services.document_library_service import (
     document_path,
     find_documents,
     find_pages,
-    folder_counts,
+    folder_catalog,
     get_document,
     get_page_text,
     record_download,
@@ -31,8 +31,9 @@ from services.document_library_service import (
     search_library_pages,
     save_document,
     show_document_in_explorer,
+    textbook_edition_label,
 )
-from services.library_book_service import get_book_pdf_location, is_linked_textbook, list_pdf_page_questions
+from services.library_book_service import get_book_pdf_location, is_linked_textbook, list_pdf_page_questions, reference_delta
 from services.library_excerpt_service import get_excerpt
 from services.library_mineru_service import find_parsed_hits, parsed_page_count, text_match_boxes
 
@@ -402,6 +403,37 @@ body:has(.mc-library-questions-split) .block-container {
     overflow-wrap: anywhere;
 }
 .mc-library-field { margin: 0; }
+.mc-library-question-edition {
+    display: inline-block;
+    padding: .08rem .48rem;
+    margin: .16rem .45rem 0 0;
+    background: #eee9ff;
+    color: #5632a9;
+    font: 650 .8rem/1.55 "Microsoft YaHei", sans-serif;
+    border-radius: .38rem;
+}
+.mc-library-row .mc-library-detail-value, .mc-library-row .mc-library-compact-meta,
+.mc-library-tile .mc-library-detail-value {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: .9rem;
+    font-weight: 700;
+    color: var(--mc-text, #232031);
+    font-variant-numeric: tabular-nums;
+}
+.mc-library-edition-heading {
+    display: flex;
+    align-items: center;
+    gap: .7rem;
+    font-weight: 700;
+    padding: .6rem 1rem;
+    color: var(--mc-text, #232031);
+    background: #f4eff9;
+}
+.mc-library-edition-heading::after {
+    content: "";
+    flex: 1;
+    border-top: 1px solid var(--mc-border, #d9cfea);
+}
 .mc-library-row .mc-library-kind { color: #63408f; font-weight: 600; }
 .mc-library-compact-meta { display: none; }
 .mc-library-empty {
@@ -409,6 +441,22 @@ body:has(.mc-library-questions-split) .block-container {
     border-top: 1px solid var(--mc-border, #d9cfea);
     padding: 2rem 1rem;
     font-size: .9rem;
+}
+[data-testid="stHorizontalBlock"]:has(.mc-library-masthead):has(> :nth-child(3)) {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) 8.75rem 6.75rem;
+    gap: .65rem !important;
+    align-items: center;
+}
+[data-testid="stHorizontalBlock"]:has(.mc-library-masthead) > :is([data-testid="column"],[data-testid="stColumn"]) {
+    width: 100% !important;
+    min-width: 0 !important;
+}
+@media (max-width: 640px) {
+    [data-testid="stHorizontalBlock"]:has(.mc-library-masthead):has(> :nth-child(3)) {
+        grid-template-columns: 1.3fr 1fr;
+    }
+    [data-testid="stHorizontalBlock"]:has(.mc-library-masthead) > :first-child { grid-column: 1 / -1; }
 }
 [data-testid="stHorizontalBlock"]:has(.mc-library-masthead) [data-testid="stButton"] {
     display: flex;
@@ -646,6 +694,13 @@ def _cover_markup(document, root, max_dimension):
     return f'<img class="mc-library-cover" src="data:image/jpeg;base64,{cover}" alt="">'
 
 
+def _question_badge(document):
+    label = document.get("question_edition")
+    if not label:
+        return ""
+    return f'<span class="mc-library-question-edition">题目 · {escape(label)}</span>'
+
+
 def _catalog_row(document, root):
     author = " · ".join(escape(value) for value in (document["author"], document["publisher"]) if value)
     year = str(document["publication_year"] or "")
@@ -657,11 +712,11 @@ def _catalog_row(document, root):
         '<article class="mc-library-row">'
         f'<div class="mc-library-book">{_cover_markup(document, root, 136)}<div>'
         f'<h3>{escape(document["title"])}</h3>'
-        f'{f"<p>{author}</p>" if author else ""}'
+        f'<p>{_question_badge(document)}{author}</p>'
         f'<p class="mc-library-compact-meta">{compact}</p></div></div>'
         f'<span class="mc-library-field mc-library-extra">{year or "—"}</span>'
-        f'<span class="mc-library-field mc-library-extra">{edition or "—"}</span>'
-        f'<span class="mc-library-field mc-library-extra">{pages}</span>'
+        f'<span class="mc-library-field mc-library-extra mc-library-detail-value">{edition or "—"}</span>'
+        f'<span class="mc-library-field mc-library-extra mc-library-detail-value">{pages}</span>'
         f'<span class="mc-library-field mc-library-kind">{category}</span></article>'
     )
 
@@ -670,13 +725,12 @@ def _catalog_tile(document, root):
     title = escape(document["title"])
     category = escape(document["category"])
     year = document["publication_year"]
-    metadata = " · ".join(
-        value for value in (category, f"{year} 年" if year else "", f'{document["page_count"]} 页') if value
-    )
+    metadata = " · ".join(value for value in (category, f"{year} 年" if year else "") if value)
+    details = " · ".join(value for value in (escape(document["edition"]), f'{document["page_count"]} 页') if value)
     return (
         f'<article class="mc-library-tile" title="{title}">'
         f'<div class="mc-library-tile-cover">{_cover_markup(document, root, 320)}</div>'
-        f'<h3>{title}</h3><p>{metadata}</p></article>'
+        f'<h3>{title}</h3><p>{_question_badge(document)}{metadata}</p><p class="mc-library-detail-value">{details}</p></article>'
     )
 
 
@@ -694,7 +748,7 @@ def _open_button(document, reader_keyword):
 
 
 def _render_library_tree(db_path, categories):
-    counts = folder_counts(db_path)
+    counts, editions = folder_catalog(db_path, show_question_editions=True)
     children = defaultdict(list)
     for category, path in sorted(counts, key=lambda node: node[1].casefold()):
         children[category, path.rpartition("/")[0]].append(path)
@@ -709,6 +763,14 @@ def _render_library_tree(db_path, categories):
     def add_node(category, path, depth):
         node = category, path
         name = path.rsplit("/", 1)[-1] if path else category
+        if category == "教材" and path:
+            years = editions.get(path, set())
+            if len(years) == 1:
+                year = next(iter(years))
+                if year and year[:4] not in name:
+                    name += f"（{year}）"
+            elif years:
+                name += "（多版）"
         count = counts[node] if path else categories.get(category, 0)
         expanded = category == active[0] and (
             not path or active[1] == path or active[1].startswith(path + "/")
@@ -802,6 +864,26 @@ def _render_catalog_matches(db_path, keyword, category, folder_path, formulas, p
     _catalog_page_controls(total, page)
 
 
+def _edition_groups(documents):
+    groups = defaultdict(list)
+    for document in documents:
+        label = textbook_edition_label(document["edition"])
+        version = document.get("question_edition")
+        if version:
+            label = version + "题目"
+            if "印刷" in document["edition"]:
+                label += " · " + document["edition"][:4] + "年印本"
+        groups[label].append(document)
+    return {label: groups[label] for label in sorted(groups, reverse=True)}
+
+
+def _edition_heading(label, count):
+    st.markdown(
+        f'<div class="mc-library-edition-heading">{escape(label or "版次年份未标注")} · {count} 份</div>',
+        unsafe_allow_html=True,
+    )
+
+
 def _render_catalog(db_path, root):
     categories = category_counts(db_path)
     saved_filters = st.session_state.get("library_catalog_filters", ((ALL_CATEGORIES, ""), "", SEARCH_MODES[0], "最近上传"))
@@ -857,15 +939,46 @@ def _render_catalog(db_path, root):
             sorting = st.selectbox(
                 "排序", list(SORT_OPTIONS), key=keys[2], label_visibility="collapsed",
             )
-        current_filters = ((category, folder_path), keyword, search_mode, sorting)
+        group_editions = category == "教材" and bool(folder_path)
+        groups = {}
+        selected = None
+        if group_editions:
+            # Group all matching metadata before pagination so each edition stays together.
+            documents, count = find_documents(
+                db_path, category=category, keyword=keyword, folder_path=folder_path, sort=sorting, limit=-1,
+            )
+            groups = _edition_groups(documents)
+            if len(groups) > 1:
+                options = [None, *groups]
+                saved_edition = saved_filters[4] if len(saved_filters) > 4 and saved_filters[0] == (category, folder_path) else None
+                edition_key = f"library_edition_{folder_path}"
+                if edition_key not in st.session_state and saved_edition in groups:
+                    st.session_state[edition_key] = saved_edition
+                selected = st.radio(
+                    "按版次年份筛选", options, horizontal=True, label_visibility="collapsed",
+                    format_func=lambda label: "全部版次" if label is None else label or "版次年份未标注",
+                    key=edition_key,
+                )
+                if selected is not None:
+                    groups = {selected: groups[selected]}
+                documents = [doc for group in groups.values() for doc in group]
+                count = len(documents)
+        current_filters = ((category, folder_path), keyword, search_mode, sorting, selected)
         if current_filters != saved_filters:
             st.session_state["library_catalog_filters"] = current_filters
             st.session_state["library_catalog_page"] = 0
         page = st.session_state.get("library_catalog_page", 0)
-        documents, count = find_documents(
-            db_path, category=category_filter, keyword=keyword,
-            folder_path=folder_path, sort=sorting, limit=PAGE_SIZE, offset=page * PAGE_SIZE,
-        )
+        if group_editions:
+            page = min(page, max(0, (count - 1) // PAGE_SIZE))
+            st.session_state["library_catalog_page"] = page
+            documents = documents[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
+        else:
+            documents, count = find_documents(
+                db_path, category=category_filter, keyword=keyword,
+                folder_path=folder_path, sort=sorting, limit=PAGE_SIZE, offset=page * PAGE_SIZE,
+            )
+        show_groups = len(groups) > 1 or any("题目" in label for label in groups)
+        page_groups = _edition_groups(documents) if show_groups else {"": documents}
         parent, _, folder_name = folder_path.rpartition("/")
         breadcrumb = " / ".join((category, *parent.split("/"))) if parent else category
         location = f'<p class="mc-library-meta">{escape(breadcrumb)}</p>' if folder_path else ""
@@ -885,18 +998,24 @@ def _render_catalog(db_path, root):
                 )
                 if not documents:
                     st.markdown(f'<div class="mc-library-empty">{empty}</div>', unsafe_allow_html=True)
-                for document in documents:
-                    details, action = st.columns([5, 1], vertical_alignment="center")
-                    details.markdown(_catalog_row(document, root), unsafe_allow_html=True)
-                    with action:
-                        _open_button(document, "")
+                for label, group in page_groups.items():
+                    if show_groups:
+                        _edition_heading(label, len(groups[label]))
+                    for document in group:
+                        details, action = st.columns([5, 1], vertical_alignment="center")
+                        details.markdown(_catalog_row(document, root), unsafe_allow_html=True)
+                        with action:
+                            _open_button(document, "")
         elif documents:
-            with st.container():
-                st.markdown('<span class="mc-library-grid-anchor" aria-hidden="true"></span>', unsafe_allow_html=True)
-                for document in documents:
-                    with st.container():
-                        st.markdown(_catalog_tile(document, root), unsafe_allow_html=True)
-                        _open_button(document, "")
+            for label, group in page_groups.items():
+                if show_groups:
+                    _edition_heading(label, len(groups[label]))
+                with st.container():
+                    st.markdown('<span class="mc-library-grid-anchor" aria-hidden="true"></span>', unsafe_allow_html=True)
+                    for document in group:
+                        with st.container():
+                            st.markdown(_catalog_tile(document, root), unsafe_allow_html=True)
+                            _open_button(document, "")
         else:
             st.markdown(f'<div class="mc-library-empty">{empty}</div>', unsafe_allow_html=True)
 
@@ -975,7 +1094,7 @@ def _handle_reader_action(db_path, document, pdf, parsed, reader_key, search_key
         if hit and hit.get("can_excerpt") and hit["serial"] == action.get("serial"):
             stage_excerpt(document["document_id"], hit["page"], hit["text"], hit["boxes"])
             st.session_state["library_pending_document_view"] = DETAIL_VIEWS[2]
-    elif is_linked_textbook(document):
+    elif is_linked_textbook(document, db_path):
         document_id = document["document_id"]
         if kind == "book_page":
             page = action.get("page")
@@ -1012,7 +1131,7 @@ def _reading_area(db_path, document, pdf, show_question=None):
     PDF_READER(
         url=url, title=document["title"], jump=st.session_state.get(jump_key),
         searchable=bool(document["has_text"] or parsed), parsed=parsed,
-        book_linked=is_linked_textbook(document), preview_available=bool(show_question),
+        book_linked=is_linked_textbook(document, db_path), preview_available=bool(show_question),
         book_page=st.session_state.get(f"library_book_page_{document_id}"),
         search=st.session_state.get(search_key), key=reader_key,
         on_change=lambda: _handle_reader_action(db_path, document, pdf, parsed, reader_key, search_key, jump_key),
@@ -1054,6 +1173,8 @@ def _render_document(db_path, document_id, root, show_question=None, add_to_topi
     if document is None:
         st.warning("这份资料已找不到。请返回目录。")
         return
+    if reference_delta(db_path, document) is not None:
+        st.info("本册为对照印本。题目来自同册的另一印次，已按页序调整定位，个别题文和插图可能不同。")
 
     heading, actions = st.columns([3, 1.35], vertical_alignment="center")
     with heading:
@@ -1126,6 +1247,10 @@ def _render_document(db_path, document_id, root, show_question=None, add_to_topi
 
 def render_document_library(db_path, *, root=SOURCE_PDF_ROOT, show_question=None, add_to_topic=None, render_stem=None):
     st.markdown(LIBRARY_STYLES, unsafe_allow_html=True)
+    if st.session_state.get("library_textbooks_open"):
+        from components.textbook_downloads import render_downloads
+        render_downloads(db_path, root, _open_document, render_stem=render_stem)
+        return
     message = st.session_state.pop("library_notice", "")
     if message:
         st.toast(message)
@@ -1134,8 +1259,10 @@ def render_document_library(db_path, *, root=SOURCE_PDF_ROOT, show_question=None
         _render_document(db_path, document_id, root, show_question, add_to_topic, render_stem)
         return
 
-    title, upload = st.columns([5, 1], vertical_alignment="center")
+    title, download, upload = st.columns([5, 1.3, 1], vertical_alignment="center")
     title.markdown('<div class="mc-library-masthead"><h2>图书馆</h2></div>', unsafe_allow_html=True)
-    if upload.button("上传资料", key="library_upload", type="primary"):
+    download.button("教材资源中心", key="library_download_textbooks", use_container_width=True,
+                    on_click=_set_library_state, args=("library_textbooks_open", True))
+    if upload.button("上传资料", key="library_upload", type="primary", use_container_width=True):
         _upload_document(db_path, root)
     _render_catalog(db_path, root)

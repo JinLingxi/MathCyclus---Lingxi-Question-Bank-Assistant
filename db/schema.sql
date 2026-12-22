@@ -53,6 +53,45 @@ CREATE TABLE IF NOT EXISTS question_analysis (
     extra_json TEXT NOT NULL DEFAULT '{}'
 );
 
+CREATE TABLE IF NOT EXISTS question_task_rating (
+    question_id TEXT PRIMARY KEY REFERENCES question(question_id) ON DELETE CASCADE,
+    stars INTEGER NOT NULL CHECK(stars BETWEEN 1 AND 5),
+    thinking INTEGER NOT NULL CHECK(thinking BETWEEN 1 AND 3),
+    calculation INTEGER NOT NULL CHECK(calculation BETWEEN 1 AND 3),
+    integration INTEGER NOT NULL CHECK(integration BETWEEN 1 AND 3),
+    information INTEGER NOT NULL CHECK(information BETWEEN 1 AND 3),
+    origin TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    caution TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL,
+    content_digest TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS rating_invalidate_on_edit
+AFTER UPDATE OF stem_tex,choices_json,solution_tex,question_type_id ON question
+WHEN OLD.stem_tex IS NOT NEW.stem_tex OR OLD.choices_json IS NOT NEW.choices_json
+    OR OLD.solution_tex IS NOT NEW.solution_tex OR OLD.question_type_id IS NOT NEW.question_type_id
+BEGIN
+    UPDATE question_task_rating SET caution='题面、题型或解析已修改，请重新试标。' WHERE question_id=NEW.question_id;
+END;
+
+CREATE TABLE IF NOT EXISTS question_literacy (
+    question_id TEXT PRIMARY KEY REFERENCES question(question_id) ON DELETE CASCADE,
+    primary_skill TEXT NOT NULL,
+    performance TEXT NOT NULL,
+    auxiliary TEXT NOT NULL DEFAULT '',
+    evidence TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK(status IN ('已标注', '存疑')),
+    source_status TEXT NOT NULL,
+    review_note TEXT NOT NULL DEFAULT '',
+    source_file TEXT NOT NULL,
+    source_row INTEGER NOT NULL,
+    source_year INTEGER NOT NULL,
+    source_paper TEXT NOT NULL,
+    source_number TEXT NOT NULL,
+    source_question_id TEXT NOT NULL,
+    source_sha256 TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS knowledge_area (
     knowledge_area_id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,

@@ -1,4 +1,4 @@
-"""Display and edit pilot labels alongside read-only formal question previews."""
+"""Display and edit taxonomy labels alongside read-only formal question previews."""
 
 from collections import defaultdict
 from contextlib import closing
@@ -8,28 +8,24 @@ import sqlite3
 import streamlit as st
 
 from components.exam_taxonomy_pilot import _open_picker
-from services import exam_taxonomy_pilot_service as pilot
+from services import taxonomy_service as taxonomy
+from services.database_service import connect_existing_database
 
 
 PREFIX = "browse_taxonomy"
 
 
 def _connect():
-    conn = sqlite3.connect(pilot.PILOT_DB.resolve(strict=True).as_uri() + "?mode=ro",
-                           uri=True, timeout=1)
-    conn.row_factory = sqlite3.Row
-    return conn
+    return connect_existing_database(readonly=True)
 
 
 def _scope(conn):
-    return {row[0]: [] for row in conn.execute("""
-        SELECT DISTINCT question_id FROM pilot_exam_source JOIN pilot_sample USING(question_id)
-        WHERE paper_series='G' AND year BETWEEN 2020 AND 2026
-    """)}
+    return {row[0]: () for row in conn.execute("SELECT question_id FROM question")}
 
 
 def _clear(prefix):
     # Missing keys are restored from the previous exam draft on the next run.
+    st.session_state[f"{prefix}_coverage"] = "全部"
     st.session_state[f"{prefix}_knowledge"] = []
     st.session_state[f"{prefix}_method"] = []
     st.session_state[f"{prefix}_mode"] = "全部满足"
@@ -54,16 +50,18 @@ def render_filters(reset_page, *, prefix=PREFIX):
         st.toast(notice)
     if state.pop(f"{prefix}_reset_page", False):
         reset_page()
-    active = bool(state.get(f"{prefix}_knowledge") or state.get(f"{prefix}_method"))
+    active = bool(state.get(f"{prefix}_coverage", "全部") != "全部" or state.get(f"{prefix}_knowledge") or state.get(f"{prefix}_method"))
     try:
         with closing(_connect()) as conn:
-            nodes = pilot.catalog(conn)
+            nodes = taxonomy.catalog(conn)
             scope = _scope(conn)
             if not scope:
-                raise ValueError("没有可用的试标题目")
+                raise ValueError("暂无题目")
             st.markdown('<div class="mc-db-sidebar-section-label">知识点与方法</div>',
                         unsafe_allow_html=True)
-            st.caption("试标范围为 2020—2026 年高考题。未选标签时可浏览全库。")
+            status = st.selectbox("知识方法标注状态", taxonomy.COVERAGE_OPTIONS, key=f"{prefix}_coverage",
+                                  on_change=reset_page, help="按启用中的标签筛选。部分标签由规则初标。")
+            scope = taxonomy.coverage_scope(conn, nodes, scope, status)
             for kind, title in (("knowledge", "知识点"), ("method", "方法")):
                 key = f"{prefix}_{kind}"
                 selected = state.setdefault(key, [])
@@ -75,7 +73,7 @@ def render_filters(reset_page, *, prefix=PREFIX):
                     reset_page()
                 label = "选择" + title + (f"（{len(selected)}）" if selected else "")
                 if st.button(label, key=key + "_choose", use_container_width=True):
-                    _open_picker(conn, nodes, kind, pilot.label_counts(conn, nodes, scope), prefix=prefix)
+                    _open_picker(conn, nodes, kind, taxonomy.label_counts(conn, nodes, scope), prefix=prefix)
                 for value in selected:
                     st.button(names[value].split(" › ")[-1] + " ×", key=f"{key}_{value}",
                               help=names[value], on_click=_remove, args=(prefix, key, value))
@@ -83,7 +81,12 @@ def render_filters(reset_page, *, prefix=PREFIX):
             if not knowledge and not methods:
                 state[f"{prefix}_mode"] = "全部满足"
                 state[f"{prefix}_part"] = False
+                if status != "全部":
+                    st.button("清空标签筛选", key=prefix + "_clear", on_click=_clear, args=(prefix,))
+                    return tuple(scope), scope, nodes
                 return None, scope, nodes
+            if status == "未标注":
+                st.caption("未标注题目没有可匹配的标签。请移除已选标签或切换标注状态。")
             mode, part = f"{prefix}_mode", f"{prefix}_part"
             state["_" + mode] = state.get(mode, "全部满足")
             state["_" + part] = state.get(part, False)
@@ -92,11 +95,11 @@ def render_filters(reset_page, *, prefix=PREFIX):
             same = st.checkbox("仅匹配同一小问", key="_" + part, on_change=_remember,
                                args=(part, reset_page), help="只匹配有小问编号的标签。父小问覆盖自己的子问。")
             st.button("清空标签筛选", key=prefix + "_clear", on_click=_clear, args=(prefix,))
-            ids = pilot.matching_samples(conn, nodes, scope, knowledge=knowledge, methods=methods,
+            ids = taxonomy.matching_questions(conn, nodes, scope, knowledge=knowledge, methods=methods,
                                          same_part=same, match_any=match == "满足任一")
             return tuple(sorted(ids)), scope, nodes
     except (OSError, sqlite3.Error, ValueError):
-        st.caption("试标库暂不可用。")
+        st.caption("知识方法目录暂不可用。")
         if active:
             st.button("清空标签并浏览全库", on_click=_clear, args=(prefix,))
         return (() if active else None), {}, {}
@@ -110,7 +113,7 @@ def page_labels(items, scope, nodes):
     try:
         with closing(_connect()) as conn:
             for qid, key, part in conn.execute(
-                f"""SELECT question_id,node_id,part FROM pilot_classification
+                f"""SELECT question_id,node_id,part FROM taxonomy_classification
                     WHERE question_id IN ({','.join('?' for _ in ids)}) ORDER BY part,node_id""", ids
             ):
                 node = nodes.get(key)
@@ -119,7 +122,7 @@ def page_labels(items, scope, nodes):
                     if text not in labels[qid][node["kind"]]:
                         labels[qid][node["kind"]].append(text)
     except (OSError, sqlite3.Error):
-        st.caption("本页试标标签暂不可用。")
+        st.caption("本页标签暂不可用。")
     return labels
 
 
@@ -127,7 +130,7 @@ def render_labels(labels):
     for kind, title in (("knowledge", "知识点"), ("method", "方法")):
         if labels.get(kind):
             text = "　".join(escape(value) for value in labels[kind])
-            st.markdown(f'<div class="mc-db-browse-note"><strong>{title} · 试标</strong>　{text}</div>',
+            st.markdown(f'<div class="mc-db-browse-note"><strong>{title}</strong>　{text}</div>',
                         unsafe_allow_html=True)
 
 
@@ -135,13 +138,13 @@ def render_editor(qid, scope, question, assets, render_preview, format_stem):
     # Keep the entry point available even after the last label has been removed.
     if qid not in scope or not st.button(
         "编辑知识方法", key=f"{PREFIX}_edit_{qid}",
-        help="按整题或小问增删知识点和方法，仅修改试用副本",
+        help="按整题或小问增删知识点和方法，保存到正式题库",
     ):
         return
     try:
         with closing(_connect()) as conn:
-            nodes = pilot.catalog(conn)
-            _open_picker(conn, nodes, "knowledge", pilot.label_counts(conn, nodes, scope),
+            nodes = taxonomy.catalog(conn)
+            _open_picker(conn, nodes, "knowledge", taxonomy.label_counts(conn, nodes, scope),
                          prefix=PREFIX, qid=qid, preview=(question, assets, render_preview, format_stem))
     except (OSError, sqlite3.Error, ValueError) as exc:
         st.error(f"无法打开知识方法编辑器。{exc}")

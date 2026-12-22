@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from services.database_service import readonly_database_connection, row_to_dict
+from services.read_cache_service import cached_database_read
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,23 @@ def list_papers(db_path: str | None = None, filters: PaperListFilters | None = N
     with readonly_database_connection(db_path) as conn:
         rows = conn.execute(sql, params).fetchall()
     return [dict(row) for row in rows]
+
+
+@cached_database_read(maxsize=8)
+def recent_admitted_papers(db_path: str | None = None) -> list[dict]:
+    """Use the paper creation date so later edits and added links don't reorder the list."""
+    with readonly_database_connection(db_path) as conn:
+        rows = conn.execute("""
+            SELECT p.paper_id, p.paper_name, p.year, p.track,
+                   datetime(p.created_at, 'localtime') AS admitted_at,
+                   COUNT(*) AS question_count
+            FROM paper p JOIN paper_question pq USING (paper_id)
+            WHERE p.paper_series NOT IN ('JY', 'JC', 'JF', 'BK')
+            GROUP BY p.paper_id
+            ORDER BY p.created_at DESC, p.rowid DESC
+            LIMIT 3
+        """)
+        return [dict(row) for row in rows]
 
 
 def count_papers(db_path: str | None = None, filters: PaperListFilters | None = None) -> int:

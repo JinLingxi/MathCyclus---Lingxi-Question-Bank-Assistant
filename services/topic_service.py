@@ -304,6 +304,38 @@ def upsert_topic(
     return row_to_dict(row)
 
 
+def save_topic_details(db_path, topic_id, *, module_name, name, file_name="", description="", export_note=""):
+    """Create or edit from the directory without replacing introductions or topic links."""
+    module_name = _text(module_name) or "未分类专题"
+    name = _text(name)
+    if not name:
+        raise ValueError("请填写专题名称。")
+    with existing_database_connection(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _ensure_topic_extra_columns(conn)
+        conn.execute("INSERT INTO topic_module(module_id,name) VALUES(?,?) ON CONFLICT(name) DO NOTHING",
+                     (stable_id("TM", module_name), module_name))
+        module_id = conn.execute("SELECT module_id FROM topic_module WHERE name=?", (module_name,)).fetchone()[0]
+        existing = conn.execute("SELECT topic_id FROM topic WHERE module_id=? AND name=?", (module_id,name)).fetchone()
+        if existing and existing[0] != topic_id:
+            raise ValueError("该大专题下已有同名专题，请更换名称。")
+        values = (module_id, name, _text(file_name), _text(description), _text(export_note))
+        if topic_id:
+            updated = conn.execute(
+                """UPDATE topic SET module_id=?,name=?,file_name=?,description=?,export_note=?,
+                   updated_at=CURRENT_TIMESTAMP WHERE topic_id=?""", (*values, topic_id))
+            if not updated.rowcount:
+                raise ValueError("专题已不存在，请刷新目录。")
+        else:
+            topic_id = stable_id("T", module_id, name)
+            # A renamed topic keeps its original ID even if the old name is later reused.
+            if conn.execute("SELECT 1 FROM topic WHERE topic_id=?", (topic_id,)).fetchone():
+                topic_id = "T" + conn.execute("SELECT lower(hex(randomblob(6)))").fetchone()[0]
+            conn.execute("INSERT INTO topic(module_id,name,file_name,description,export_note,topic_id) VALUES(?,?,?,?,?,?)",
+                         (*values, topic_id))
+    return topic_id
+
+
 def update_topic_intro(
     db_path: str | None,
     topic_id: str,

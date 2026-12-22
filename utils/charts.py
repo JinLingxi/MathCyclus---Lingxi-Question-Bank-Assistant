@@ -796,7 +796,6 @@ def generate_activity_curve_html(hourly_activity_by_day):
         </div>
         <div id="activity-chart"></div>
     </div>
-    <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
     <script>
         var daysData = {days_data_json};
         var timelineData = {timeline_json};
@@ -804,7 +803,7 @@ def generate_activity_curve_html(hourly_activity_by_day):
         var defaultStart = {default_start};
         var defaultEnd = {default_end};
         var chartDom = document.getElementById('activity-chart');
-        var myChart = echarts.init(chartDom, 'dark');
+        var myChart;
         var currentDayIndex = daysData.length - 1;
         var hasRenderedActivityChart = false;
         var selector = document.getElementById('day-selector');
@@ -894,8 +893,30 @@ def generate_activity_curve_html(hourly_activity_by_day):
         function jumpToDay(dayIndex) {{
             currentDayIndex = dayIndex;
             refreshDayButtons(dayIndex);
+            if (!myChart) return renderLocalDay();
             var startValue = dayIndex * 24;
             dispatchFixedWindow(startValue);
+        }}
+
+        function renderLocalDay() {{
+            const day = daysData[currentDayIndex];
+            const width = Math.max(240, chartDom.clientWidth);
+            const peak = Math.max(1, ...day.counts);
+            const x = hour => 44 + (width - 68) * hour / 23;
+            const y = count => 255 - 180 * count / peak;
+            const points = day.counts.map((count, hour) => x(hour) + ',' + y(count)).join(' ');
+            let svg = '<svg width="100%" height="100%" viewBox="0 0 ' + width + ' 300" role="img" aria-label="' + day.date + ' 每小时题目活动次数" font-size="12" fill="#625c75">';
+            for (const value of new Set([0, Math.round(peak / 2), peak])) {{
+                svg += '<path stroke="#dddbea" d="M44 ' + y(value) + ' H' + (width - 24) + '"/>';
+                svg += '<text x="38" text-anchor="end" y="' + (y(value) + 4) + '">' + value + '</text>';
+            }}
+            svg += '<polyline fill="none" stroke="#7855be" stroke-width="2.5" points="' + points + '"/>';
+            day.counts.forEach((count, hour) => {{
+                if (hour % (width < 460 ? 6 : 3) === 0)
+                    svg += '<text text-anchor="middle" x="' + x(hour) + '" y="278">' + hour + ':00</text>';
+                svg += '<circle cx="' + x(hour) + '" cy="' + y(count) + '" r="3" fill="#7855be"><title>' + hour + ':00 · ' + count + ' 次</title></circle>';
+            }});
+            chartDom.innerHTML = svg + '</svg>';
         }}
 
         function renderChart() {{
@@ -1100,7 +1121,7 @@ def generate_activity_curve_html(hourly_activity_by_day):
             hasRenderedActivityChart = true;
         }}
 
-        myChart.on('dataZoom', function() {{
+        function syncActivityWindow() {{
             var dz = myChart.getOption().dataZoom[0];
             if (!dz) return;
             var range = getZoomRange(dz);
@@ -1120,13 +1141,23 @@ def generate_activity_curve_html(hourly_activity_by_day):
                 refreshDayButtons(dayIndex);
             }}
             myChart.setOption({{ xAxis: {{ axisLabel: {{}} }} }});
-        }});
+        }}
 
         buildDaySelector();
-        renderChart();
-        refreshDayButtons(currentDayIndex);
+        renderLocalDay();
+        const library = document.createElement('script');
+        library.src = 'https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js';
+        library.onload = () => {{
+            chartDom.replaceChildren();
+            myChart = echarts.init(chartDom, 'dark');
+            myChart.on('dataZoom', syncActivityWindow);
+            renderChart();
+            jumpToDay(currentDayIndex);
+        }};
+        document.head.appendChild(library);
         window.addEventListener('resize', function() {{
-            myChart.resize();
+            if (myChart) myChart.resize();
+            else renderLocalDay();
             refreshDayButtons(currentDayIndex);
         }});
     </script>

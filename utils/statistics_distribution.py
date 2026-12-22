@@ -13,7 +13,7 @@ def _percent(value, total):
     return "<0.1%" if 0 < ratio < 0.1 else f"{ratio:.1f}%"
 
 
-def generate_distribution_overview_html(stats):
+def generate_distribution_overview_html(stats, *, compact=False):
     total = int(stats.get("total_questions", 0) or 0)
     primary = _counts(stats.get("subject_counts"))
     coverage = _counts(stats.get("subject_coverage_counts") or primary)
@@ -90,7 +90,7 @@ def generate_distribution_overview_html(stats):
         ["#7452b8", "#b4a0d3", "#3f9188", "#c6935c", "#bc7090", "#7d96ba", "#8992a5"],
         "未识别试卷类别的题目计入未分类。",
     )
-    return _STYLE + (
+    overview = (
         '<main class="distribution" aria-label="题库结构分布">'
         '<section class="panel knowledge"><header class="knowledge-header"><div><h3>知识板块</h3>'
         f'<p><span class="coverage-summary">{len(names)} 个板块 · 包含后续新增板块</span>'
@@ -104,7 +104,29 @@ def generate_distribution_overview_html(stats):
         + ranking("primary") + '</div>'
         '<footer class="knowledge-footer">悬停条目可核对主板块题数与覆盖题数。</footer></section>'
         '<aside class="composition-column" aria-label="题型与试卷类型">' + types + paper_view + '</aside></main>'
-    ) + _SCRIPT
+    )
+    return _STYLE + (_FILTER_CONTROLS if compact else "") + overview + _SCRIPT
+
+
+_FILTER_CONTROLS = """
+<style>
+.distribution,.composition-column{display:contents}
+.chart-buttons{display:flex;gap:4px;padding:3px;background:#ebe5f6;border-radius:10px}
+.chart-buttons button{flex:1;border:0;border-radius:7px;background:transparent;color:#493d60;
+ font:600 clamp(11px,4vw,14px)/1.5 "Microsoft YaHei",sans-serif;padding:7px 0;cursor:pointer}
+.chart-buttons button:hover,.chart-buttons button[aria-expanded=true]{background:white;color:#6339af}
+.chart-buttons button:focus-visible{outline:2px solid #7452b8}
+.panel{margin-top:6px;padding:12px;max-height:310px;overflow:auto;scrollbar-width:thin;border-radius:10px}
+.panel[hidden],.panel header h3,.knowledge-footer{display:none}
+.panel header p{margin:0}.knowledge-header{gap:6px}
+.definition,.composition-bar,.panel-note{margin:8px 0}
+.rank-row,.category-row{padding:6px 0;gap:6px;font-size:13px}
+.category-row{grid-template-columns:1fr auto 48px}
+.rank-label small{margin-left:6px;width:44px}.rank-label{gap:4px}
+.bar-track{margin-top:4px;height:4px}
+</style>
+<nav class="chart-buttons" aria-label="全库统计"></nav>
+"""
 
 
 _STYLE = '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -141,7 +163,28 @@ strong{font-variant-numeric:tabular-nums;font-weight:600}.rank-label strong{whit
 
 _SCRIPT = '''<script>
 (()=>{
- const root=document.querySelector('.distribution');let last=0,pending=false;
+ const controls=document.querySelector('.chart-buttons');
+ const root=controls ? document.body : document.querySelector('.distribution');
+ if(controls){
+  const panels=Array.from(document.querySelectorAll('.panel'));
+  panels.forEach((panel,index)=>{
+   panel.hidden=true;
+   panel.id='distribution-'+index;
+   const button=document.createElement('button');
+   button.textContent=panel.querySelector('h3').textContent;
+   button.setAttribute('aria-controls',panel.id);
+   button.setAttribute('aria-expanded','false');
+   button.onclick=()=>{
+    const opening=panel.hidden;
+    panels.forEach((other,i)=>{
+     other.hidden=other!==panel || !opening;
+     controls.children[i].setAttribute('aria-expanded',String(!other.hidden));
+    });
+   };
+   controls.append(button);
+  });
+ }
+ let last=0,pending=false;
  const report=()=>{pending=false;const height=Math.ceil(root.getBoundingClientRect().height)+5;
   if(Math.abs(height-last)>1){last=height;
    if(window.frameElement)window.frameElement.style.height=height+'px';
